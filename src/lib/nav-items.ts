@@ -106,6 +106,7 @@ const COACH_ATHLETE_SUBNAV: NavSubItem[] = [
   { href: '/season', label: 'Season' },
   { href: '/progress', label: 'Trends' },
   { href: '/progress/fitness', label: 'Fitness' },
+  { href: '/progress/predictions', label: 'Predictions' },
   { href: '/progress/results', label: 'Results' },
 ]
 
@@ -210,6 +211,7 @@ export function getMainNav(isCoach: boolean): NavItem[] {
       children: [
         { href: '/progress', label: 'Trends' },
         { href: '/progress/fitness', label: 'Fitness' },
+        { href: '/progress/predictions', label: 'Predictions' },
         { href: '/progress/results', label: 'Results' },
       ],
     },
@@ -270,6 +272,7 @@ export function getTopNav(isCoach: boolean): NavItem[] {
       children: [
         { href: '/progress', label: 'Trends' },
         { href: '/progress/fitness', label: 'Fitness' },
+        { href: '/progress/predictions', label: 'Predictions' },
         { href: '/progress/results', label: 'Results' },
       ],
     },

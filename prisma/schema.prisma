@@ -469,6 +469,7 @@ model Athlete {
   weekHiddenPlanSportRows AthleteWeekHiddenPlanSportRow[]
   tailoredTrainingPlans   TrainingPlan[] @relation("TrainingPlanForAthlete")
   physiologySnapshots     AthletePhysiologySnapshot[]
+  racePredictionSnapshots AthleteRacePredictionSnapshot[]
 
   @@index([coachId])
 }
@@ -488,6 +489,31 @@ model AthletePhysiologySnapshot {
   predictionJson  Json?
   planId          String?
   createdAt       DateTime @default(now())
+
+  athlete Athlete @relation(fields: [athleteId], references: [id], onDelete: Cascade)
+
+  @@index([athleteId, asOf])
+}
+
+/**
+ * Append-only training-based race prediction snapshots (VDOT + 5K–marathon).
+ * “Current” = latest by asOf. Used for Predictions trends over time.
+ */
+model AthleteRacePredictionSnapshot {
+  id             String   @id @default(cuid())
+  athleteId      String
+  asOf           DateTime @default(now())
+  /** dashboard | weekly_backfill */
+  source         String
+  vdot           Float
+  confidence     String
+  fiveKMin       Float
+  tenKMin        Float
+  halfMin        Float
+  marathonMin    Float
+  /** Full TrainingRacePrediction JSON for audit / primary seed. */
+  predictionJson Json
+  createdAt      DateTime @default(now())
 
   athlete Athlete @relation(fields: [athleteId], references: [id], onDelete: Cascade)
 
