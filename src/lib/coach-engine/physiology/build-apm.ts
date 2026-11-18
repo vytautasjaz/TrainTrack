@@ -109,14 +109,19 @@ export function buildAthletePhysiologyModel(args: {
   }
 
   // ── Volume tolerance (run km/week only) ─────────────────────────
-  const currentVol = Math.max(recentKm, state.recentVolume.runningKmPerWeek)
+  // `current` = completed run km in the latest week (as-of), not a 4-week
+  // average and not planned distance — matches what athletes expect for
+  // “weekly volume” on Fitness / trends.
+  const latestWeekKm = recent4[0]?.completedDistanceKm ?? 0
+  const currentVol = latestWeekKm
+  const baselineVol = Math.max(currentVol, recentKm)
   const optimalVol = Math.max(
-    currentVol * 1.12,
-    Math.min(peakKm * 1.05 || currentVol * 1.2, currentVol * 1.35),
+    baselineVol * 1.12,
+    Math.min(peakKm * 1.05 || baselineVol * 1.2, baselineVol * 1.35),
   )
   const upperVol = Math.max(
     optimalVol * 1.12,
-    peakKm > 0 ? peakKm * 1.08 : currentVol * 1.4,
+    peakKm > 0 ? peakKm * 1.08 : baselineVol * 1.4,
   )
   // Soft injury-style ceiling from consistency / readiness.
   const safetyCap =
@@ -145,8 +150,13 @@ export function buildAthletePhysiologyModel(args: {
     7,
   )
 
+  // Session-derived signals: completed / executed only (no planned fillers).
+  const doneSessions = data.recentSessions.filter(
+    (s) => s.status === 'COMPLETED',
+  )
+
   // ── Threshold profile ───────────────────────────────────────────
-  const thresholdSessions = data.recentSessions.filter((s) =>
+  const thresholdSessions = doneSessions.filter((s) =>
     isThresholdishTitle(s.title),
   )
   const thresholdStrength = clamp(
@@ -164,37 +174,20 @@ export function buildAthletePhysiologyModel(args: {
     0,
     100,
   )
-  const completedRatio =
-    recent4.length === 0
-      ? 0.6
-      : avg(
-          recent4.map((w) =>
-            w.planned > 0 ? w.completed / w.planned : consistency,
-          ),
-        )
   const thresholdResponse = clamp(
-    45 + completedRatio * 30 + readiness * 20,
+    45 + consistency * 30 + readiness * 20,
     0,
     100,
   )
 
   // ── Intensity / VO2 ─────────────────────────────────────────────
-  const vo2Sessions = data.recentSessions.filter((s) =>
-    isVo2ishTitle(s.title),
-  )
+  const vo2Sessions = doneSessions.filter((s) => isVo2ishTitle(s.title))
+  // Executed hard sessions count; no planned-duration completion ratio.
   const vo2Completion =
     vo2Sessions.length === 0
       ? 0.7
-      : avg(
-          vo2Sessions.map((s) => {
-            if (s.status === 'SKIPPED' || s.status === 'MISSED') return 0.2
-            if (s.plannedDurationMin && s.actualDurationMin) {
-              return clamp01(s.actualDurationMin / s.plannedDurationMin)
-            }
-            return s.status === 'COMPLETED' ? 1 : 0.6
-          }),
-        )
-  const highRpeAfterHard = data.recentSessions
+      : clamp01(0.55 + Math.min(0.45, vo2Sessions.length * 0.08))
+  const highRpeAfterHard = doneSessions
     .filter((s) => isVo2ishTitle(s.title) || isThresholdishTitle(s.title))
     .map((s) => s.rpe)
     .filter((r): r is number => r != null)
@@ -222,8 +215,9 @@ export function buildAthletePhysiologyModel(args: {
       ? 0.2
       : avg(
           recent4.map((w) => {
-            const total = w.planned || 1
-            return w.skipped / total
+            const attempted = w.completed + w.skipped
+            if (attempted <= 0) return 0
+            return w.skipped / attempted
           }),
         )
   const loadPressure =
@@ -256,7 +250,7 @@ export function buildAthletePhysiologyModel(args: {
     100,
   )
   const rpeVariance = (() => {
-    const rpes = data.recentSessions
+    const rpes = doneSessions
       .map((s) => s.rpe)
       .filter((r): r is number => r != null)
     if (rpes.length < 3) return 1.5
@@ -269,17 +263,16 @@ export function buildAthletePhysiologyModel(args: {
     100,
   )
 
-  // ── Durability (run long sessions only) ─────────────────────────
-  const longSessions = data.recentSessions.filter(
+  // ── Durability (completed run long sessions only) ───────────────
+  const longSessions = doneSessions.filter(
     (s) =>
       s.type === 'RUN' &&
-      isLongishTitle(s.title, s.actualDistanceKm ?? s.plannedDistanceKm),
+      s.actualDistanceKm != null &&
+      isLongishTitle(s.title, s.actualDistanceKm),
   )
   const longestKm = Math.max(
     0,
-    ...longSessions.map(
-      (s) => s.actualDistanceKm ?? s.plannedDistanceKm ?? 0,
-    ),
+    ...longSessions.map((s) => s.actualDistanceKm ?? 0),
     recentKm > 0 ? recentKm * 0.4 : 0,
   )
   const longRunTolerance = clamp(
@@ -365,7 +358,7 @@ export function buildAthletePhysiologyModel(args: {
       ),
       thresholdResponse: envelope(
         thresholdResponse,
-        clamp01(0.3 + completedRatio * 0.3),
+        clamp01(0.3 + consistency * 0.3),
         'stable',
         asOf,
       ),

@@ -39,6 +39,11 @@ type WorkoutStructureChartProps = {
   durationMinutes?: number;
   /** Monochrome modes for plan data cards; default keeps multi-color builder chart. */
   tone?: StructureChartTone;
+  /**
+   * Dim warm-up / cool-down regions so the main set (e.g. 8×1000) reads as the focus.
+   * Uses block `section` when present; otherwise dims warmup/cooldown segment kinds.
+   */
+  emphasizeMain?: boolean;
   className?: string;
   /**
    * When set (and the chart has block groups), regions are draggable to reorder
@@ -63,6 +68,7 @@ export function WorkoutStructureChart({
   showCaption = true,
   durationMinutes,
   tone = "default",
+  emphasizeMain = false,
   className,
   onReorderBlocks,
 }: WorkoutStructureChartProps) {
@@ -87,6 +93,9 @@ export function WorkoutStructureChart({
     !monochrome &&
     chartModel.blocks != null &&
     chartModel.blocks.length > 1;
+  const hasSectionMeta = Boolean(
+    chartModel.blocks?.some((block) => block.section != null),
+  );
 
   function clearDrag() {
     setDragIndex(null);
@@ -112,6 +121,11 @@ export function WorkoutStructureChart({
     insertIndex === slot &&
     isMeaningfulInsert(dragIndex, slot);
 
+  function segmentDimmed(kind: (typeof chartModel.segments)[number]["kind"]) {
+    if (!emphasizeMain || hasSectionMeta) return false;
+    return kind === "warmup" || kind === "cooldown" || kind === "easy" || kind === "rest";
+  }
+
   function renderSegments(
     segments: (typeof chartModel)["segments"],
     keyPrefix: string,
@@ -120,10 +134,11 @@ export function WorkoutStructureChart({
       <div
         key={`${keyPrefix}-${segment.kind}-${index}`}
         className={cn(
-          "min-w-px shrink-0 rounded-t-[2px]",
+          "min-w-px shrink-0 rounded-t-[2px] transition-opacity",
           monochrome
             ? TONE_SEGMENT_CLASS[tone]
             : intensityChartClass(segment.intensity),
+          segmentDimmed(segment.kind) && "opacity-35",
         )}
         style={{
           flexGrow: segment.weight,
@@ -182,6 +197,10 @@ export function WorkoutStructureChart({
                   className={cn(
                     "flex h-full min-w-0 flex-1 cursor-grab items-end gap-px active:cursor-grabbing",
                     dragIndex === block.index && "opacity-45",
+                    emphasizeMain &&
+                      block.section &&
+                      block.section !== "mainSet" &&
+                      "opacity-35",
                   )}
                 >
                   {renderSegments(block.segments, block.id)}
@@ -194,6 +213,23 @@ export function WorkoutStructureChart({
               />
             </div>
           </div>
+        ) : chartModel.blocks && emphasizeMain ? (
+          <div className="absolute inset-0 flex min-w-0 items-end overflow-hidden">
+            {chartModel.blocks.map((block) => (
+              <div
+                key={block.id}
+                className={cn(
+                  "flex h-full min-w-0 items-end gap-px",
+                  block.section &&
+                    block.section !== "mainSet" &&
+                    "opacity-35",
+                )}
+                style={{ flexGrow: block.weight, flexBasis: 0 }}
+              >
+                {renderSegments(block.segments, block.id)}
+              </div>
+            ))}
+          </div>
         ) : (
           <div className="absolute inset-0 flex min-w-0 items-end gap-px overflow-hidden">
             {renderSegments(chartModel.segments, "seg")}
@@ -203,8 +239,15 @@ export function WorkoutStructureChart({
       {showCaption && chartModel.caption && (
         <p
           className={cn(
-            "mt-1 truncate text-muted-foreground",
-            size === "md" ? "text-xs leading-snug" : "text-[10px] leading-snug",
+            "mt-1.5 font-semibold tabular-nums tracking-tight text-[var(--tt-ink,#111)]",
+            emphasizeMain
+              ? size === "md"
+                ? "text-sm leading-snug"
+                : "text-[13px] leading-snug"
+              : cn(
+                  "font-normal text-muted-foreground",
+                  size === "md" ? "text-xs leading-snug" : "text-[10px] leading-snug",
+                ),
           )}
         >
           {chartModel.caption}

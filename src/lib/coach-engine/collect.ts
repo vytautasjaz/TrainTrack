@@ -167,17 +167,19 @@ export async function collectAthleteData(
   >()
 
   for (const w of workouts) {
-    const durationMin =
-      w.result?.actualDuration ?? w.plannedDuration ?? null
-    const distanceKm =
-      w.result?.actualDistance ?? w.plannedDistance ?? null
-    const tss = estimateRoughSessionTss({
-      durationMin,
-      distanceKm,
-      rpe: w.result?.rpe ?? null,
-      type: w.type,
-    })
     const isRun = w.type === WorkoutType.RUN
+    const isCompleted = w.status === WorkoutStatus.COMPLETED
+    // Fitness / load signals use executed work only (actuals on completed sessions).
+    const actualDurationMin = w.result?.actualDuration ?? null
+    const actualDistanceKm = w.result?.actualDistance ?? null
+    const executedTss = isCompleted
+      ? estimateRoughSessionTss({
+          durationMin: actualDurationMin,
+          distanceKm: actualDistanceKm,
+          rpe: w.result?.rpe ?? null,
+          type: w.type,
+        })
+      : null
 
     if (recentSessions.length < maxSessions) {
       recentSessions.push({
@@ -187,10 +189,10 @@ export async function collectAthleteData(
         status: w.status,
         plannedDistanceKm: round1(w.plannedDistance),
         plannedDurationMin: w.plannedDuration,
-        actualDistanceKm: round1(w.result?.actualDistance ?? null),
-        actualDurationMin: w.result?.actualDuration ?? null,
+        actualDistanceKm: round1(actualDistanceKm),
+        actualDurationMin: actualDurationMin,
         rpe: w.result?.rpe ?? null,
-        estimatedTss: tss,
+        estimatedTss: executedTss,
         stravaStreamsCache: w.result?.stravaStreamsCache ?? null,
       })
     }
@@ -208,19 +210,20 @@ export async function collectAthleteData(
       estimatedTss: 0,
     }
     bucket.planned += 1
-    if (w.status === WorkoutStatus.COMPLETED) bucket.completed += 1
+    if (isCompleted) bucket.completed += 1
     if (w.status === WorkoutStatus.SKIPPED) bucket.skipped += 1
     // Distance fields are RUN-only — bike/swim km must not inflate APM volume.
     if (isRun) {
       bucket.runPlanned += 1
-      if (w.status === WorkoutStatus.COMPLETED) {
+      bucket.plannedDistanceKm += w.plannedDistance ?? 0
+      if (isCompleted) {
         bucket.runCompleted += 1
         bucket.runDays.add(toDateKey(w.date))
+        // Completed run km from actual distance only — never planned.
+        bucket.completedDistanceKm += actualDistanceKm ?? 0
       }
-      bucket.plannedDistanceKm += w.plannedDistance ?? 0
-      bucket.completedDistanceKm += w.result?.actualDistance ?? 0
     }
-    if (tss != null) bucket.estimatedTss += tss
+    if (executedTss != null) bucket.estimatedTss += executedTss
     weekMap.set(key, bucket)
   }
 

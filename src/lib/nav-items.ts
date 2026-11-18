@@ -177,6 +177,11 @@ export function getMainNav(isCoach: boolean): NavItem[] {
   if (isCoach) {
     return [
       HOME_NAV,
+      {
+        href: '/training',
+        label: 'Training',
+        icon: CalendarRange,
+      },
       { href: '/inbox', label: 'Inbox', icon: MessageSquare },
       COACH_ATHLETES_NAV,
       COACH_LIBRARY_NAV,
@@ -237,6 +242,7 @@ export function getTopNav(isCoach: boolean): NavItem[] {
   if (isCoach) {
     return [
       HOME_NAV,
+      { href: '/training', label: 'Training', icon: CalendarRange },
       { href: '/inbox', label: 'Inbox', icon: MessageSquare },
       { href: '/athletes', label: 'Athletes', icon: Users },
       {

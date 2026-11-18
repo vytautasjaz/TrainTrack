@@ -3155,7 +3155,7 @@ body {
   }
 
   .tt-settings-panel-body {
-    padding: 1rem 1.25rem 1.25rem;
+  padding: 1rem 1.25rem 1.25rem;
   }
 }
 
@@ -5109,7 +5109,7 @@ html[data-calendar-expanded='true'] .tt-training-list-sticky-header {
   position: fixed;
   z-index: 70;
   overflow: hidden;
-  background: var(--background, #fff);
+  background: var(--tt-v2-week-board, #fff);
 }
 
 .tt-week-expand-rotate-root[data-expand-orientation='portrait'] {
@@ -5443,7 +5443,8 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
 
 .tt-month-grid-scroll .tt-table-body .tt-month-stats-col {
   border-radius: 0;
-  background-color: transparent !important;
+  /* Opaque white so horizontally scrolling days don’t bleed under the sticky rail */
+  background-color: var(--tt-v2-week-board, #fff) !important;
   box-shadow: none;
   border-right: 1px solid rgb(17 19 21 / 0.06);
 }
@@ -5467,9 +5468,10 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
 }
 
 /*
- * V2 week plan board — soft white panel + light day head (like month view).
+ * V2 week / list plan boards — soft white panel on the app gradient.
  */
-.tt-week-plan-board {
+.tt-week-plan-board,
+.tt-list-plan-board {
   --tt-table-header-bg: var(--tt-v2-week-board, #fff);
   --tt-week-sep: rgb(17 19 21 / 0.08);
   --tt-week-sep-strong: rgb(17 19 21 / 0.1);
@@ -5478,6 +5480,8 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
   background: var(--tt-v2-week-board, #fff);
   box-shadow: var(--tt-v2-shadow-board);
 }
+
+/* Keep overflow visible so sticky list headers still pin inside the scroller. */
 
 .tt-week-plan-board .tt-week-matrix-table.tt-table-frame {
   border: none;
@@ -5975,7 +5979,7 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
 }
 
 .tt-week-matrix-scroll .tt-week-matrix-table > tbody > tr > :first-child {
-  background-color: var(--color-card, #ffffff) !important;
+  background-color: var(--tt-v2-week-board, #ffffff) !important;
 }
 
 /* Layer rows (notes / weather / recovery) — solid muted, not bg-muted/20. */
@@ -5987,7 +5991,7 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
   background-color: color-mix(
     in srgb,
     var(--color-muted, #f5f5f5) 18%,
-    var(--color-card, #ffffff)
+    var(--tt-v2-week-board, #ffffff)
   ) !important;
 }
 
@@ -5996,7 +6000,7 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
   background-color: color-mix(
     in srgb,
     var(--color-sport-run) 8%,
-    var(--color-card, #ffffff)
+    var(--tt-v2-week-board, #ffffff)
   ) !important;
 }
 
@@ -6004,7 +6008,7 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
   background-color: color-mix(
     in srgb,
     var(--color-sport-bike) 8%,
-    var(--color-card, #ffffff)
+    var(--tt-v2-week-board, #ffffff)
   ) !important;
 }
 
@@ -6012,7 +6016,7 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
   background-color: color-mix(
     in srgb,
     var(--color-sport-swim) 8%,
-    var(--color-card, #ffffff)
+    var(--tt-v2-week-board, #ffffff)
   ) !important;
 }
 
@@ -6021,7 +6025,7 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
   background-color: color-mix(
     in srgb,
     var(--color-sport-strength) 8%,
-    var(--color-card, #ffffff)
+    var(--tt-v2-week-board, #ffffff)
   ) !important;
 }
 
@@ -6029,7 +6033,7 @@ html[data-calendar-expanded='true'] .tt-calendar-expanded-root .tt-month-grid-sc
   background-color: color-mix(
     in srgb,
     var(--color-sport-tri) 8%,
-    var(--color-card, #ffffff)
+    var(--tt-v2-week-board, #ffffff)
   ) !important;
 }
 

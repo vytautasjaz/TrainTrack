@@ -46,24 +46,6 @@ type CoachMessageSectionProps = {
 
 type FooterPanel = 'ask' | 'feedback' | 'chat'
 
-function workoutHasSavedFeedback(workout: PlanWorkoutDetail): boolean {
-  return (
-    parseWorkoutFeeling(workout.result?.feeling) != null ||
-    Boolean(workout.result?.athleteNotes?.trim())
-  )
-}
-
-function initialAskCoachPanel(workout: PlanWorkoutDetail): FooterPanel | null {
-  const canAsk = athleteCanAskCoachAboutWorkout(workout)
-  const canFeedback = athleteCanLeaveWorkoutComment(workout, false)
-  // Saved feedback wins over chat so the report modal opens on Feedback first.
-  if (canFeedback && workoutHasSavedFeedback(workout)) return 'feedback'
-  if (workoutHasCoachingChat(workout)) {
-    return canFeedback && !canAsk ? 'chat' : 'ask'
-  }
-  return canFeedback ? 'feedback' : null
-}
-
 function FooterCell({
   icon,
   title,
@@ -129,7 +111,8 @@ function AskCoachSectionInner({ workout, onClose, onDirtyChange, saveRef }: Coac
   const { thread, ready: threadReady, reload: reloadThread, setThread } =
     useWorkoutCoachingThread(workout.id)
   const [coachCheckDone, setCoachCheckDone] = useState(false)
-  const [panel, setPanel] = useState<FooterPanel | null>(() => initialAskCoachPanel(workout))
+  // Collapsed until the athlete/coach taps Feedback or Message.
+  const [panel, setPanel] = useState<FooterPanel | null>(null)
   const initialNotes = workout.result?.athleteNotes?.trim() || ''
   const initialFeeling = parseWorkoutFeeling(workout.result?.feeling)
   const [feedbackBody, setFeedbackBody] = useState(() => initialNotes)
@@ -147,7 +130,6 @@ function AskCoachSectionInner({ workout, onClose, onDirtyChange, saveRef }: Coac
   const [chatBody, setChatBody] = useState('')
   const feedbackRef = useRef<HTMLTextAreaElement>(null)
   const chatRef = useRef<HTMLTextAreaElement>(null)
-  const autoExpandedChatRef = useRef(false)
   const [isPending, startTransition] = useTransition()
   const [feedbackSaving, setFeedbackSaving] = useState(false)
   const [feedbackError, setFeedbackError] = useState<string | null>(null)
@@ -189,25 +171,6 @@ function AskCoachSectionInner({ workout, onClose, onDirtyChange, saveRef }: Coac
   }, [workout.id])
 
   const splitCompleted = canFeedback && !canAsk
-  const chatPanel: FooterPanel = splitCompleted ? 'chat' : 'ask'
-
-  useEffect(() => {
-    if (autoExpandedChatRef.current) return
-    // Keep Feedback open when the athlete already left notes/feeling.
-    if (canFeedback && (hasSavedFeedback || workoutHasSavedFeedback(workout))) {
-      autoExpandedChatRef.current = true
-      return
-    }
-    if (workoutHasCoachingChat(workout)) {
-      autoExpandedChatRef.current = true
-      setPanel(chatPanel)
-      return
-    }
-    if (thread && threadHasChatConversation(thread.messages)) {
-      autoExpandedChatRef.current = true
-      setPanel(chatPanel)
-    }
-  }, [thread, chatPanel, workout, canFeedback, hasSavedFeedback])
 
   // Refresh committed values from server without interrupting an in-progress edit.
   useEffect(() => {

@@ -44,33 +44,31 @@ export function buildAthleteState(
   level: AthleteLevel,
 ): AthleteState {
   const recentWeeks = data.weekSummaries.slice(0, 4)
-  // Distance on week summaries is RUN-only (see collect.ts).
-  const runKm = avg(
-    recentWeeks.map((w) =>
-      Math.max(w.completedDistanceKm, w.plannedDistanceKm * 0.5),
-    ),
-  )
+  // Fitness volume = completed run km only (see collect.ts). Never planned.
+  const runKm = avg(recentWeeks.map((w) => w.completedDistanceKm))
   const sessionsPerWeek = avg(
-    recentWeeks.map((w) => {
-      const runDone = w.runCompleted ?? w.completed
-      const runPlan = w.runPlanned ?? w.planned
-      return runDone || runPlan * 0.6
-    }),
+    recentWeeks.map((w) => w.runCompleted ?? w.completed),
   )
   const avgWeeklyTss = avg(recentWeeks.map((w) => w.estimatedTss))
 
+  // Consistency from executed vs skipped — not planned adherence.
   const consistency =
     recentWeeks.length === 0
       ? 0.5
       : clamp01(
           avg(
-            recentWeeks.map((w) =>
-              w.planned > 0 ? w.completed / w.planned : 0.5,
-            ),
+            recentWeeks.map((w) => {
+              const done = w.completed
+              const skipped = w.skipped
+              const attempted = done + skipped
+              if (attempted <= 0) return done > 0 ? 1 : 0.5
+              return done / attempted
+            }),
           ),
         )
 
   const recentRpe = data.recentSessions
+    .filter((s) => s.status === 'COMPLETED')
     .slice(0, 8)
     .map((s) => s.rpe)
     .filter((r): r is number => r != null && r > 0)

@@ -95,9 +95,7 @@ export function RaceAskCoachSection({
   const [hasCoach, setHasCoach] = useState(false)
   const [thread, setThread] = useState<CoachingThreadView | null>(null)
   const [loaded, setLoaded] = useState(false)
-  const [panel, setPanel] = useState<FooterPanel | null>(() =>
-    initialNotes && (canFeedback || isCoach) ? 'feedback' : null,
-  )
+  const [panel, setPanel] = useState<FooterPanel | null>(null)
   const [chatBody, setChatBody] = useState('')
   const [feedbackBody, setFeedbackBody] = useState(initialNotes)
   const [committedNotes, setCommittedNotes] = useState(initialNotes)
@@ -107,17 +105,13 @@ export function RaceAskCoachSection({
   const [feedbackError, setFeedbackError] = useState<string | null>(null)
   const chatRef = useRef<HTMLTextAreaElement>(null)
   const feedbackRef = useRef<HTMLTextAreaElement>(null)
-  const autoExpandedChatRef = useRef(false)
   const [isPending, startTransition] = useTransition()
 
   useEffect(() => {
     let cancelled = false
     setLoaded(false)
     const notes = race.resultNotes?.trim() || ''
-    const preferFeedback =
-      Boolean(notes) && (athleteCanLeaveRaceFeedback(race, isCoach) || isCoach)
-    setPanel(preferFeedback ? 'feedback' : null)
-    autoExpandedChatRef.current = preferFeedback
+    setPanel(null)
     setFeedbackBody(notes)
     setCommittedNotes(notes)
     setHasSavedFeedback(Boolean(notes))
@@ -137,11 +131,6 @@ export function RaceAskCoachSection({
         setHasCoach(Boolean(coach))
         setThread(t)
         setLoaded(true)
-        if (preferFeedback) return
-        if (t && threadHasChatConversation(t.messages)) {
-          autoExpandedChatRef.current = true
-          setPanel('chat')
-        }
       })
       .catch(() => {
         if (cancelled) return
@@ -166,27 +155,9 @@ export function RaceAskCoachSection({
     }
   }, [race.resultNotes, editingFeedback])
 
-  useEffect(() => {
-    if (autoExpandedChatRef.current) return
-    if (canFeedback && (hasSavedFeedback || Boolean(race.resultNotes?.trim()))) {
-      autoExpandedChatRef.current = true
-      return
-    }
-    if (thread && threadHasChatConversation(thread.messages)) {
-      autoExpandedChatRef.current = true
-      setPanel('chat')
-    }
-  }, [thread, canFeedback, hasSavedFeedback, race.resultNotes])
-
   function reload() {
     void loadRaceCoachingThread(raceId).then((t) => {
       setThread(t)
-      // Don't steal focus from Feedback after a send/save.
-      if (panel === 'feedback') return
-      if (t && threadHasChatConversation(t.messages)) {
-        autoExpandedChatRef.current = true
-        setPanel('chat')
-      }
     })
     router.refresh()
   }

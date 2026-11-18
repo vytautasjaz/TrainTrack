@@ -1,28 +1,23 @@
 "use client";
 
-import { Fragment, useState, useTransition, type ReactNode } from "react";
+import { useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  Activity,
   CalendarClock,
   Check,
   Clock,
   ExternalLink,
   Flame,
-  Gauge,
-  Heart,
   Link2,
   MessageSquare,
   MoreHorizontal,
-  Mountain,
   Pencil,
   Route,
   Share2,
   Trash2,
   Unlink,
   X,
-  Zap,
 } from "lucide-react";
 import { WorkoutStatus, WorkoutType } from "@prisma/client";
 import { WorkoutSportIcon } from "@/components/plan/workout-sport-icon";
@@ -43,7 +38,15 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { StatusPill } from "@/components/ui/status-pill";
 import { ActivityLapsWidget } from "@/components/activity/activity-laps-widget";
 import { ActivityRouteMap } from "@/components/plan/activity-route-map";
+import {
+  WorkoutActualSparkline,
+  workoutHasActualSparkline,
+} from "@/components/plan/workout-actual-sparkline";
 import { WorkoutStructureChart } from "@/components/workout-builder/workout-structure-chart";
+import {
+  detectIntervalsForWorkout,
+  type DetectedIntervals,
+} from "@/lib/strava/detect-intervals";
 import { IncludeItemsSummary } from "@/components/workout-editor/include-items-summary";
 import { StructureV2AthletePreview } from "@/components/plan/structure-v2-athlete-preview";
 import type { PlanWorkoutDetail } from "@/lib/plan-workout";
@@ -203,33 +206,6 @@ function resultThirdMetric(workout: PlanWorkoutDetail): {
   return null;
 }
 
-function stravaMetricIcon(label: string) {
-  const cls = "h-3 w-3";
-  switch (label) {
-    case "Distance":
-      return <Route className={cls} strokeWidth={1.75} />;
-    case "Time":
-    case "Duration":
-      return <Clock className={cls} strokeWidth={1.75} />;
-    case "Avg pace":
-    case "Avg speed":
-      return <Gauge className={cls} strokeWidth={1.75} />;
-    case "Elev gain":
-      return <Mountain className={cls} strokeWidth={1.75} />;
-    case "TSS":
-      return <Activity className={cls} strokeWidth={1.75} />;
-    case "Avg HR":
-    case "Max HR":
-      return <Heart className={cls} strokeWidth={1.75} />;
-    case "Avg power":
-      return <Zap className={cls} strokeWidth={1.75} />;
-    case "Calories":
-      return <Flame className={cls} strokeWidth={1.75} />;
-    default:
-      return undefined;
-  }
-}
-
 function HeroMetricColumn({
   label,
   value,
@@ -355,68 +331,6 @@ function metricRowClass({
   );
 }
 
-function CompletedStravaMetricsRows({
-  primary,
-  extra,
-  tone,
-  compactHero,
-  flushTop = false,
-}: {
-  primary: WorkoutResultMetricSlot[];
-  extra: WorkoutResultMetricSlot[];
-  tone: HeroTone;
-  compactHero: boolean;
-  flushTop?: boolean;
-}) {
-  const dividerClass = metricDividerClass(tone);
-  const dense = primary.length > 3;
-  return (
-    <div className="min-w-0">
-      <div className={metricRowClass({ tone, compactHero, flushTop })}>
-        {primary.map((slot, index) => (
-          <Fragment key={slot.label}>
-            {index > 0 ? <div className={dividerClass} /> : null}
-            <HeroMetricColumn
-              tone={tone}
-              dense={dense}
-              label={slot.label}
-              value={slot.value}
-              unit={slot.unit}
-              planned={slot.planned}
-              icon={stravaMetricIcon(slot.label)}
-            />
-          </Fragment>
-        ))}
-      </div>
-      {extra.length > 0 ? (
-        <div
-          className={cn(
-            metricRowClass({ tone, compactHero, extra: true }),
-            extra.length < 4 && "justify-start",
-          )}
-        >
-          {extra.map((slot, index) => (
-            <Fragment key={slot.label}>
-              {index > 0 ? <div className={dividerClass} /> : null}
-              <HeroMetricColumn
-                tone={tone}
-                dense
-                label={slot.label}
-                value={slot.value}
-                unit={slot.unit}
-                icon={stravaMetricIcon(slot.label)}
-                className={
-                  extra.length < 4 ? "flex-[0_0_20%] max-w-[22%]" : undefined
-                }
-              />
-            </Fragment>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function StructureRow({
   block,
   compactHero = false,
@@ -479,6 +393,760 @@ function StructureRow({
         <span className="shrink-0 pt-0.5 text-[12px] font-semibold tabular-nums text-[var(--tt-ink-soft)]">
           {durationLabel}
         </span>
+      ) : null}
+    </div>
+  );
+}
+
+function plannedSectionKeyFromTitle(
+  title: string,
+): "warmup" | "mainSet" | "cooldown" {
+  const t = title.toLowerCase();
+  if (/\bwarm|\bwu\b/.test(t)) return "warmup";
+  if (/\bcool|\bcd\b/.test(t)) return "cooldown";
+  return "mainSet";
+}
+
+/** Prefer real WU / Main / CD buckets; fall back to title heuristics for flat builders. */
+function plannedDetailSections(
+  structureDisplay: NonNullable<
+    ReturnType<typeof buildAthleteStructureDisplay>
+  >,
+) {
+  if (structureDisplay.sections.length >= 2) {
+    return structureDisplay.sections;
+  }
+
+  const buckets: Record<
+    "warmup" | "mainSet" | "cooldown",
+    PhaseBlockDisplay[]
+  > = {
+    warmup: [],
+    mainSet: [],
+    cooldown: [],
+  };
+  for (const block of structureDisplay.blocks) {
+    buckets[plannedSectionKeyFromTitle(block.title)].push(block);
+  }
+  const order = ["warmup", "mainSet", "cooldown"] as const;
+  return order
+    .filter((key) => buckets[key].length > 0)
+    .map((key) => ({
+      section: key,
+      label: key === "warmup" ? "Warm-up" : key === "cooldown" ? "Cool-down" : "Main Set",
+      blocks: buckets[key],
+      durationMin: 0,
+    }));
+}
+
+function sectionChipSummary(blocks: PhaseBlockDisplay[]): string {
+  return blocks
+    .map((block) => {
+      if (block.intervalPreview) {
+        return `${block.intervalPreview.reps} x ${block.intervalPreview.work}`;
+      }
+      return block.primary;
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function mainHighlightFromBlocks(blocks: PhaseBlockDisplay[]): {
+  title: string;
+  pace: string | null;
+} | null {
+  const featured =
+    blocks.find((block) => block.intervalPreview) ?? blocks[0] ?? null;
+  if (!featured) return null;
+  if (featured.intervalPreview) {
+    return {
+      title: `${featured.intervalPreview.reps} x ${featured.intervalPreview.work}`,
+      pace: featured.paceLabel ? `@ ${featured.paceLabel}` : null,
+    };
+  }
+  const pace = featured.paceLabel
+    ? `@ ${featured.paceLabel}`
+    : featured.zoneLabel
+      ? `@ ${featured.zoneLabel}`
+      : null;
+  return { title: featured.primary || featured.title, pace };
+}
+
+/** Mockup-style planned card: chart → main pill → distance/time → WU | INT | CD. */
+function PlannedBuilderSplit({
+  structure,
+  structureDisplay,
+  durationMinutes,
+  sportColor,
+  plannedDistance,
+  plannedTime,
+}: {
+  structure: NonNullable<PlanWorkoutDetail["structure"]>;
+  structureDisplay: NonNullable<
+    ReturnType<typeof buildAthleteStructureDisplay>
+  >;
+  durationMinutes?: number;
+  sportColor: string;
+  plannedDistance?: string | null;
+  plannedTime?: string | null;
+}) {
+  const sections = plannedDetailSections(structureDisplay);
+  const mainBlocks =
+    sections.find((section) => section.section === "mainSet")?.blocks ?? [];
+  const highlight = mainHighlightFromBlocks(mainBlocks);
+  const phaseChips = (
+    [
+      {
+        key: "warmup" as const,
+        label: "WU",
+        summary: sectionChipSummary(
+          sections.find((s) => s.section === "warmup")?.blocks ?? [],
+        ),
+      },
+      {
+        key: "mainSet" as const,
+        label: "INT",
+        summary: sectionChipSummary(mainBlocks),
+      },
+      {
+        key: "cooldown" as const,
+        label: "CD",
+        summary: sectionChipSummary(
+          sections.find((s) => s.section === "cooldown")?.blocks ?? [],
+        ),
+      },
+    ] as const
+  ).filter((chip) => chip.summary);
+
+  const distanceLabel =
+    plannedDistance ??
+    structureDisplay.metrics.find((m) => m.label === "Distance")?.value ??
+    null;
+  const timeLabel =
+    plannedTime ??
+    structureDisplay.metrics.find((m) => m.label === "Time")?.value ??
+    null;
+
+  return (
+    <div className="overflow-hidden rounded-[12px] border border-[var(--tt-line,#ebebeb)] bg-white">
+      <div className="px-3 pt-3">
+        {/* Default intensity colors — sport-tone + CSS-var opacity was washing to gray. */}
+        <WorkoutStructureChart
+          structure={structure}
+          durationMinutes={durationMinutes}
+          size="md"
+          showCaption={false}
+          emphasizeMain
+          tone="default"
+        />
+      </div>
+
+      {highlight ? (
+        <div
+          className="mx-3 mt-3 rounded-[10px] px-3.5 py-2.5"
+          style={{
+            background: `color-mix(in srgb, ${sportColor} 12%, white)`,
+          }}
+        >
+          <p
+            className="text-[18px] font-extrabold leading-tight tracking-tight tabular-nums"
+            style={{ color: sportColor }}
+          >
+            {highlight.title}
+          </p>
+          {highlight.pace ? (
+            <p
+              className="mt-0.5 text-[13px] font-semibold tabular-nums"
+              style={{
+                color: `color-mix(in srgb, ${sportColor} 72%, #111)`,
+              }}
+            >
+              {highlight.pace}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {distanceLabel || timeLabel ? (
+        <div className="mx-3 mt-3 flex items-center gap-0 border-y border-[var(--tt-line,#ebebeb)]">
+          {distanceLabel ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2 py-2.5 pr-3">
+              <Route
+                className="h-4 w-4 shrink-0 text-[var(--tt-ink-soft)]"
+                strokeWidth={1.75}
+              />
+              <span className="truncate text-[15px] font-bold tabular-nums text-[var(--tt-ink)]">
+                {distanceLabel}
+              </span>
+            </div>
+          ) : null}
+          {distanceLabel && timeLabel ? (
+            <div className="h-5 w-px shrink-0 bg-[var(--tt-line,#ebebeb)]" />
+          ) : null}
+          {timeLabel ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2 py-2.5 pl-3">
+              <Clock
+                className="h-4 w-4 shrink-0 text-[var(--tt-ink-soft)]"
+                strokeWidth={1.75}
+              />
+              <span className="truncate text-[15px] font-bold tabular-nums text-[var(--tt-ink)]">
+                {timeLabel}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {phaseChips.length > 0 ? (
+        <div
+          className={cn(
+            "grid divide-x divide-[var(--tt-line,#ebebeb)]",
+            phaseChips.length === 1
+              ? "grid-cols-1"
+              : phaseChips.length === 2
+                ? "grid-cols-2"
+                : "grid-cols-3",
+          )}
+        >
+          {phaseChips.map((chip) => (
+            <div key={chip.key} className="min-w-0 px-3 py-2.5 text-center">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+                {chip.label}
+              </p>
+              <p className="mt-0.5 truncate text-[12px] font-semibold tabular-nums text-[var(--tt-ink)]">
+                {chip.summary}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const ACTUAL_CHIP_SHORT: Record<string, string> = {
+  "Avg HR": "HR",
+  "Max HR": "Max HR",
+  "Elev gain": "Elev",
+  "Avg power": "Power",
+  "Avg pace": "Pace",
+  "Avg speed": "Speed",
+  Cadence: "Cad",
+  Calories: "Cal",
+  TSS: "TSS",
+};
+
+const ACTUAL_ACCENT = "var(--tt-good, #16a34a)";
+
+function formatActualChipSummary(slot: WorkoutResultMetricSlot): string {
+  return slot.unit ? `${slot.value} ${slot.unit}` : slot.value;
+}
+
+function intervalDoneHighlight(detected: DetectedIntervals): {
+  title: string;
+  subtitle: string | null;
+} {
+  const ofPlan =
+    detected.plannedReps != null
+      ? `${detected.completedReps} of ${detected.plannedReps}`
+      : `${detected.completedReps} done`;
+  return {
+    title: ofPlan,
+    subtitle: detected.paceLine
+      ? `avg ${detected.paceLine.replace(/\s*avg$/i, "").trim()}`
+      : "work intervals",
+  };
+}
+
+/** Clear per-rep table: # · time · pace — replaces the dense times dump. */
+function IntervalRepsTable({
+  detected,
+}: {
+  detected: DetectedIntervals;
+}) {
+  const paceHeader =
+    detected.reps[0]?.paceUnit?.includes("km/h") ||
+    detected.reps[0]?.paceUnit === "mph"
+      ? "Speed"
+      : "Pace";
+  const showHr = detected.reps.some((rep) => rep.avgHr != null && rep.avgHr > 0);
+
+  return (
+    <div className="mt-2 overflow-hidden rounded-[10px] border border-[var(--tt-line,#ebebeb)]">
+      <div className="flex items-baseline justify-between gap-2 border-b border-[var(--tt-line,#ebebeb)] px-2.5 py-1">
+        <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+          Work
+          {detected.plannedReps != null
+            ? ` · ${detected.completedReps}/${detected.plannedReps}`
+            : ` · ${detected.completedReps}`}
+        </p>
+        <p className="text-[10px] text-[var(--tt-ink-faint)]">
+          {detected.source === "laps" ? "laps" : "est."}
+        </p>
+      </div>
+      <table className="w-full border-collapse text-left">
+        <thead>
+          <tr className="text-[9px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+            <th className="w-7 px-2.5 py-0.5 font-semibold">#</th>
+            <th className="px-1.5 py-0.5 font-semibold">Time</th>
+            <th className="px-1.5 py-0.5 text-right font-semibold">{paceHeader}</th>
+            {showHr ? (
+              <th className="px-2.5 py-0.5 text-right font-semibold">HR</th>
+            ) : null}
+          </tr>
+        </thead>
+        <tbody>
+          {detected.reps.map((rep) => (
+            <tr
+              key={rep.index}
+              className="border-t border-[var(--tt-line,#ebebeb)]/70"
+            >
+              <td className="px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--tt-ink-faint)]">
+                {rep.index}
+              </td>
+              <td className="px-1.5 py-0.5 text-[12px] font-bold tabular-nums text-[var(--tt-ink)]">
+                {rep.timeLabel}
+              </td>
+              <td className="px-1.5 py-0.5 text-right text-[12px] font-semibold tabular-nums text-[var(--tt-ink)]">
+                {rep.paceValue !== "—" ? (
+                  <>
+                    {rep.paceValue}
+                    <span className="ml-0.5 text-[10px] font-medium text-[var(--tt-ink-soft)]">
+                      {rep.paceUnit}
+                    </span>
+                  </>
+                ) : (
+                  "—"
+                )}
+              </td>
+              {showHr ? (
+                <td className="px-2.5 py-0.5 text-right text-[12px] font-semibold tabular-nums text-[var(--tt-ink)]">
+                  {rep.avgHr != null && rep.avgHr > 0 ? (
+                    <>
+                      {Math.round(rep.avgHr)}
+                      <span className="ml-0.5 text-[10px] font-medium text-[var(--tt-ink-soft)]">
+                        bpm
+                      </span>
+                    </>
+                  ) : (
+                    "—"
+                  )}
+                </td>
+              ) : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function CompareMetricCell({
+  icon,
+  actual,
+  planned,
+}: {
+  icon: ReactNode;
+  actual: string | null;
+  planned: string | null;
+}) {
+  if (!actual && !planned) return null;
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 py-2.5">
+      <span className="shrink-0 text-[var(--tt-ink-soft)]">{icon}</span>
+      <div className="min-w-0">
+        {actual ? (
+          <p className="truncate text-[15px] font-bold tabular-nums text-[var(--tt-ink)]">
+            {actual}
+          </p>
+        ) : null}
+        {planned ? (
+          <p className="mt-0.5 truncate text-[11px] font-medium tabular-nums text-[var(--tt-ink-faint)]">
+            {actual ? `plan ${planned}` : planned}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One card: planned structure + how it was executed (sparkline, actual metrics).
+ */
+function SessionCompareCard({
+  structure,
+  structureDisplay,
+  durationMinutes,
+  plannedDistance,
+  plannedTime,
+  workout,
+  actualHighlight,
+  actualDistance,
+  actualTime,
+  actualChips,
+  detectedIntervals,
+}: {
+  structure: NonNullable<PlanWorkoutDetail["structure"]>;
+  structureDisplay: NonNullable<
+    ReturnType<typeof buildAthleteStructureDisplay>
+  >;
+  durationMinutes?: number;
+  plannedDistance?: string | null;
+  plannedTime?: string | null;
+  workout: PlanWorkoutDetail;
+  actualHighlight: { title: string; subtitle: string | null } | null;
+  actualDistance: string | null;
+  actualTime: string | null;
+  actualChips: WorkoutResultMetricSlot[];
+  detectedIntervals: DetectedIntervals | null;
+}) {
+  const sections = plannedDetailSections(structureDisplay);
+  const mainBlocks =
+    sections.find((section) => section.section === "mainSet")?.blocks ?? [];
+  const planHighlight = mainHighlightFromBlocks(mainBlocks);
+  const phaseChips = (
+    [
+      {
+        key: "warmup" as const,
+        label: "WU",
+        summary: sectionChipSummary(
+          sections.find((s) => s.section === "warmup")?.blocks ?? [],
+        ),
+      },
+      {
+        key: "mainSet" as const,
+        label: "INT",
+        summary: sectionChipSummary(mainBlocks),
+      },
+      {
+        key: "cooldown" as const,
+        label: "CD",
+        summary: sectionChipSummary(
+          sections.find((s) => s.section === "cooldown")?.blocks ?? [],
+        ),
+      },
+    ] as const
+  ).filter((chip) => chip.summary);
+
+  const planDistance =
+    plannedDistance ??
+    structureDisplay.metrics.find((m) => m.label === "Distance")?.value ??
+    null;
+  const planTime =
+    plannedTime ??
+    structureDisplay.metrics.find((m) => m.label === "Time")?.value ??
+    null;
+
+  const hasSpark = workoutHasActualSparkline(workout);
+  const doneChips = actualChips.slice(0, 3).map((slot) => ({
+    key: slot.label,
+    label: ACTUAL_CHIP_SHORT[slot.label] ?? slot.label,
+    summary: formatActualChipSummary(slot),
+  }));
+
+  const showDistTime =
+    Boolean(actualDistance || planDistance) ||
+    Boolean(actualTime || planTime);
+
+  const doneHighlight = detectedIntervals
+    ? intervalDoneHighlight(detectedIntervals)
+    : actualHighlight;
+
+  return (
+    <div className="min-w-0">
+      <div>
+        {hasSpark ? (
+          <>
+            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+              Effort
+            </p>
+            <WorkoutActualSparkline workout={workout} size="lg" />
+          </>
+        ) : (
+          <>
+            <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+              Plan
+            </p>
+            <WorkoutStructureChart
+              structure={structure}
+              durationMinutes={durationMinutes}
+              size="md"
+              showCaption={false}
+              emphasizeMain
+              tone="default"
+            />
+          </>
+        )}
+      </div>
+
+      {planHighlight || doneHighlight ? (
+        <div
+          className={cn(
+            "mt-3 grid gap-2",
+            planHighlight && doneHighlight ? "grid-cols-2" : "grid-cols-1",
+          )}
+        >
+          {planHighlight ? (
+            <div
+              className="rounded-[10px] px-3 py-2.5"
+              style={{
+                background: `color-mix(in srgb, ${ACTUAL_ACCENT} 12%, white)`,
+              }}
+            >
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+                Plan
+              </p>
+              <p
+                className="mt-0.5 text-[16px] font-extrabold leading-tight tracking-tight tabular-nums"
+                style={{ color: ACTUAL_ACCENT }}
+              >
+                {planHighlight.title}
+              </p>
+              {planHighlight.pace ? (
+                <p
+                  className="mt-0.5 text-[12px] font-semibold tabular-nums"
+                  style={{
+                    color: `color-mix(in srgb, ${ACTUAL_ACCENT} 72%, #111)`,
+                  }}
+                >
+                  {planHighlight.pace}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {doneHighlight ? (
+            <div
+              className="rounded-[10px] px-3 py-2.5"
+              style={{
+                background: `color-mix(in srgb, ${ACTUAL_ACCENT} 12%, white)`,
+              }}
+            >
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+                Done
+              </p>
+              <p
+                className="mt-0.5 text-[16px] font-extrabold leading-tight tracking-tight tabular-nums"
+                style={{ color: ACTUAL_ACCENT }}
+              >
+                {doneHighlight.title}
+              </p>
+              {doneHighlight.subtitle ? (
+                <p
+                  className="mt-0.5 text-[12px] font-semibold tabular-nums"
+                  style={{
+                    color: `color-mix(in srgb, ${ACTUAL_ACCENT} 72%, #111)`,
+                  }}
+                >
+                  {doneHighlight.subtitle}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {detectedIntervals ? (
+        <IntervalRepsTable detected={detectedIntervals} />
+      ) : null}
+
+      {showDistTime ? (
+        <div className="mt-3 flex items-center gap-0 border-y border-[var(--tt-line,#ebebeb)]">
+          {actualDistance || planDistance ? (
+            <div className="min-w-0 flex-1 pr-3">
+              <CompareMetricCell
+                icon={<Route className="h-4 w-4" strokeWidth={1.75} />}
+                actual={actualDistance}
+                planned={planDistance}
+              />
+            </div>
+          ) : null}
+          {(actualDistance || planDistance) &&
+          (actualTime || planTime) ? (
+            <div className="h-5 w-px shrink-0 bg-[var(--tt-line,#ebebeb)]" />
+          ) : null}
+          {actualTime || planTime ? (
+            <div className="min-w-0 flex-1 pl-3">
+              <CompareMetricCell
+                icon={<Clock className="h-4 w-4" strokeWidth={1.75} />}
+                actual={actualTime}
+                planned={planTime}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {phaseChips.length > 0 ? (
+        <div
+          className={cn(
+            "grid divide-x divide-[var(--tt-line,#ebebeb)]",
+            phaseChips.length === 1
+              ? "grid-cols-1"
+              : phaseChips.length === 2
+                ? "grid-cols-2"
+                : "grid-cols-3",
+          )}
+        >
+          {phaseChips.map((chip) => (
+            <div key={chip.key} className="min-w-0 px-3 py-2.5 text-center first:pl-0 last:pr-0">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+                {chip.label}
+              </p>
+              <p className="mt-0.5 truncate text-[12px] font-semibold tabular-nums text-[var(--tt-ink)]">
+                {chip.summary}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {doneChips.length > 0 ? (
+        <div
+          className={cn(
+            "grid border-t border-[var(--tt-line,#ebebeb)] divide-x divide-[var(--tt-line,#ebebeb)]",
+            doneChips.length === 1
+              ? "grid-cols-1"
+              : doneChips.length === 2
+                ? "grid-cols-2"
+                : "grid-cols-3",
+          )}
+        >
+          {doneChips.map((chip) => (
+            <div key={chip.key} className="min-w-0 px-3 py-2.5 text-center first:pl-0 last:pr-0">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+                {chip.label}
+              </p>
+              <p className="mt-0.5 truncate text-[12px] font-semibold tabular-nums text-[var(--tt-ink)]">
+                {chip.summary}
+              </p>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Actual-only card when there is no builder plan to compare. */
+function CompletedActualSplit({
+  workout,
+  highlight,
+  distanceLabel,
+  timeLabel,
+  chips,
+  plannedDistance,
+  plannedTime,
+  detectedIntervals,
+}: {
+  workout: PlanWorkoutDetail;
+  highlight: { title: string; subtitle: string | null } | null;
+  distanceLabel: string | null;
+  timeLabel: string | null;
+  chips: WorkoutResultMetricSlot[];
+  plannedDistance?: string | null;
+  plannedTime?: string | null;
+  detectedIntervals?: DetectedIntervals | null;
+}) {
+  const hasSpark = workoutHasActualSparkline(workout);
+  const phaseChips = chips.slice(0, 3).map((slot) => ({
+    key: slot.label,
+    label: ACTUAL_CHIP_SHORT[slot.label] ?? slot.label,
+    summary: formatActualChipSummary(slot),
+  }));
+
+  return (
+    <div className="min-w-0">
+      {hasSpark ? (
+        <div>
+          <WorkoutActualSparkline workout={workout} size="lg" />
+        </div>
+      ) : null}
+
+      {highlight ? (
+        <div
+          className="mt-3 rounded-[10px] px-3.5 py-2.5"
+          style={{
+            background: `color-mix(in srgb, ${ACTUAL_ACCENT} 12%, white)`,
+          }}
+        >
+          <p
+            className="text-[18px] font-extrabold leading-tight tracking-tight tabular-nums"
+            style={{ color: ACTUAL_ACCENT }}
+          >
+            {highlight.title}
+          </p>
+          {highlight.subtitle ? (
+            <p
+              className="mt-0.5 text-[13px] font-semibold tabular-nums"
+              style={{
+                color: `color-mix(in srgb, ${ACTUAL_ACCENT} 72%, #111)`,
+              }}
+            >
+              {highlight.subtitle}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {detectedIntervals ? (
+        <IntervalRepsTable detected={detectedIntervals} />
+      ) : null}
+
+      {distanceLabel ||
+      timeLabel ||
+      plannedDistance ||
+      plannedTime ? (
+        <div className="mt-3 flex items-center gap-0 border-y border-[var(--tt-line,#ebebeb)]">
+          {distanceLabel || plannedDistance ? (
+            <div className="min-w-0 flex-1 pr-3">
+              <CompareMetricCell
+                icon={<Route className="h-4 w-4" strokeWidth={1.75} />}
+                actual={distanceLabel}
+                planned={plannedDistance ?? null}
+              />
+            </div>
+          ) : null}
+          {(distanceLabel || plannedDistance) &&
+          (timeLabel || plannedTime) ? (
+            <div className="h-5 w-px shrink-0 bg-[var(--tt-line,#ebebeb)]" />
+          ) : null}
+          {timeLabel || plannedTime ? (
+            <div className="min-w-0 flex-1 pl-3">
+              <CompareMetricCell
+                icon={<Clock className="h-4 w-4" strokeWidth={1.75} />}
+                actual={timeLabel}
+                planned={plannedTime ?? null}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {phaseChips.length > 0 ? (
+        <div
+          className={cn(
+            "grid divide-x divide-[var(--tt-line,#ebebeb)]",
+            phaseChips.length === 1
+              ? "grid-cols-1"
+              : phaseChips.length === 2
+                ? "grid-cols-2"
+                : "grid-cols-3",
+          )}
+        >
+          {phaseChips.map((chip) => (
+            <div
+              key={chip.key}
+              className="min-w-0 px-3 py-2.5 text-center first:pl-0 last:pr-0"
+            >
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint)]">
+                {chip.label}
+              </p>
+              <p className="mt-0.5 truncate text-[12px] font-semibold tabular-nums text-[var(--tt-ink)]">
+                {chip.summary}
+              </p>
+            </div>
+          ))}
+        </div>
       ) : null}
     </div>
   );
@@ -549,7 +1217,6 @@ export function AthleteWorkoutDetailCard({
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePending, startDeleteTransition] = useTransition();
-
   /** Open nested dialogs after the ⋮ menu finishes closing (avoids swallowed clicks). */
   function openAfterMenuClose(open: () => void) {
     window.setTimeout(open, 0);
@@ -646,9 +1313,7 @@ export function AthleteWorkoutDetailCard({
       ? formatWorkoutCardDurationParts(durationMinutes, durationUnit)
       : null;
   const plannedDurationParts =
-    metrics.showPlannedComparison &&
-    workout.plannedDuration != null &&
-    workout.plannedDuration > 0
+    workout.plannedDuration != null && workout.plannedDuration > 0
       ? formatWorkoutCardDurationParts(
           Math.round(workout.plannedDuration),
           durationUnit,
@@ -754,7 +1419,243 @@ export function AthleteWorkoutDetailCard({
   const stravaExtra = stravaSlots?.extra ?? [];
   const summaryPolyline = workout.result?.summaryPolyline?.trim() || null;
   const showRouteMap = Boolean(summaryPolyline);
-  const metricsBelowMap = completed && showRouteMap;
+
+  const showStructureChart =
+    (hasBuilderStructure || hasIncludes) &&
+    Boolean(workout.structure) &&
+    workout.type !== WorkoutType.STRENGTH &&
+    workout.type !== WorkoutType.HYROX;
+
+  const sessionPlanSection = (
+    <>
+      {hasSwimStructure && workout.swimStructure ? (
+        <section className={cn("space-y-2 py-4", insetX)}>
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+            Workout details
+          </p>
+          <SwimWorkoutBuilder
+            sections={workout.swimStructure.sections}
+            onChange={() => {}}
+            readOnly
+          />
+        </section>
+      ) : hasV2Structure && structureV2 ? (
+        <>
+          <StructureV2AthletePreview
+            structure={structureV2}
+            compactHero={compactHero}
+            initialThumbnails={workout.exerciseThumbnails}
+          />
+          {hasIncludes && workout.structure?.includeItems ? (
+            <section
+              className={cn(
+                insetMX,
+                "mb-4 mt-2 rounded-[8px] bg-[var(--tt-sidebar)] px-3 py-2.5",
+              )}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+                Include
+              </p>
+              <div className="mt-1.5">
+                <IncludeItemsSummary items={workout.structure.includeItems} />
+              </div>
+            </section>
+          ) : null}
+        </>
+      ) : hasBuilderStructure &&
+        structureDisplay &&
+        workout.structure &&
+        !completed ? (
+        <div className={cn(compactHero ? "pt-2" : "pt-3", insetX)}>
+          <PlannedBuilderSplit
+            structure={workout.structure}
+            structureDisplay={structureDisplay}
+            durationMinutes={workout.plannedDuration ?? undefined}
+            sportColor={sportColor}
+            plannedDistance={
+              plannedDistanceParts
+                ? `${plannedDistanceParts.value}${
+                    plannedDistanceParts.unit
+                      ? ` ${plannedDistanceParts.unit}`
+                      : ""
+                  }`
+                : metrics.plannedDistance
+            }
+            plannedTime={
+              plannedDurationParts
+                ? plannedDurationParts.unit
+                  ? `${plannedDurationParts.value} ${plannedDurationParts.unit}`
+                  : plannedDurationParts.value
+                : workout.plannedDuration != null && workout.plannedDuration > 0
+                  ? formatResultClock(workout.plannedDuration)
+                  : null
+            }
+          />
+          {hasIncludes && workout.structure.includeItems ? (
+            <section
+              className={cn(
+                "mb-2 mt-3 rounded-[8px] bg-[var(--tt-sidebar)] px-3 py-2.5",
+                insetMX,
+              )}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+                Include
+              </p>
+              <div className="mt-1.5">
+                <IncludeItemsSummary items={workout.structure.includeItems} />
+              </div>
+            </section>
+          ) : null}
+        </div>
+      ) : showStructureChart && workout.structure && !completed ? (
+        <div className={cn(compactHero ? "pt-3" : "pt-4", !completed && insetX)}>
+          <WorkoutStructureChart
+            structure={workout.structure}
+            durationMinutes={workout.plannedDuration ?? undefined}
+            size="md"
+            showCaption
+            emphasizeMain
+            tone="default"
+          />
+        </div>
+      ) : hasIncludes && workout.structure?.includeItems ? (
+        <section
+          className={cn(
+            insetMX,
+            "mb-4 space-y-2 rounded-[8px] bg-[var(--tt-sidebar)] px-3 py-2.5",
+          )}
+        >
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+            Include
+          </p>
+          <IncludeItemsSummary items={workout.structure.includeItems} />
+          {showDescriptionDetails && fullDescription ? (
+            <p className="whitespace-pre-wrap pt-1 text-[14px] leading-relaxed text-[var(--tt-ink)]">
+              {fullDescription}
+            </p>
+          ) : null}
+        </section>
+      ) : showDescriptionDetails && fullDescription ? (
+        <section className={cn("space-y-1.5 pb-4 pt-4 sm:pt-5", insetX)}>
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+            Session plan
+          </p>
+          <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-[var(--tt-ink)]">
+            {fullDescription}
+          </p>
+        </section>
+      ) : null}
+    </>
+  );
+
+  const hasSessionPlanContent =
+    showStructureChart ||
+    hasSwimStructure ||
+    hasV2Structure ||
+    hasBuilderStructure ||
+    hasIncludes ||
+    (showDescriptionDetails && Boolean(fullDescription));
+
+  const completedFallbackSlots: WorkoutResultMetricSlot[] = [
+    {
+      label: "Distance",
+      value: actualDistanceParts?.value ?? "—",
+      unit:
+        actualDistanceParts?.unit ||
+        (config.showDistance ? config.distanceUnit : null),
+      planned: plannedDistanceCaption,
+    },
+    {
+      label: "Time",
+      value: actualTimeLabel ?? "—",
+      planned: plannedTimeCaption,
+    },
+    {
+      label: thirdMetric?.label ?? "Avg pace",
+      value: thirdMetric?.value ?? "—",
+      unit: thirdMetric?.unit ?? null,
+    },
+  ];
+
+  const actualPrimarySlots =
+    stravaPrimary.length > 0 ? stravaPrimary : completedFallbackSlots;
+  const actualExtraSlots = stravaPrimary.length > 0 ? stravaExtra : [];
+  const isDistOrTime = (label: string) =>
+    label === "Distance" || label === "Time" || label === "Duration";
+  const actualDistanceSlot = actualPrimarySlots.find(
+    (slot) => slot.label === "Distance",
+  );
+  const actualTimeSlot = actualPrimarySlots.find(
+    (slot) => slot.label === "Time" || slot.label === "Duration",
+  );
+  const actualHighlightSlot =
+    actualPrimarySlots.find((slot) => !isDistOrTime(slot.label)) ??
+    actualExtraSlots[0] ??
+    null;
+  const actualChipSlots = [
+    ...actualPrimarySlots.filter(
+      (slot) =>
+        !isDistOrTime(slot.label) &&
+        slot.label !== actualHighlightSlot?.label,
+    ),
+    ...actualExtraSlots.filter(
+      (slot) => slot.label !== actualHighlightSlot?.label,
+    ),
+  ];
+  const actualDistanceLabel = actualDistanceSlot
+    ? formatActualChipSummary(actualDistanceSlot)
+    : null;
+  const actualTimeLabelForCard = actualTimeSlot
+    ? formatActualChipSummary(actualTimeSlot)
+    : null;
+  const actualHighlightDisplay = actualHighlightSlot
+    ? {
+        title: actualHighlightSlot.value,
+        subtitle: actualHighlightSlot.unit
+          ? `${actualHighlightSlot.unit} · ${actualHighlightSlot.label}`
+          : actualHighlightSlot.label,
+      }
+    : null;
+
+  const plannedDistanceLabel =
+    plannedDistanceParts
+      ? `${plannedDistanceParts.value}${
+          plannedDistanceParts.unit ? ` ${plannedDistanceParts.unit}` : ""
+        }`
+      : metrics.plannedDistance ?? null;
+  const plannedTimeLabel = plannedDurationParts
+    ? plannedDurationParts.unit
+      ? `${plannedDurationParts.value} ${plannedDurationParts.unit}`
+      : plannedDurationParts.value
+    : workout.plannedDuration != null && workout.plannedDuration > 0
+      ? formatResultClock(workout.plannedDuration)
+      : null;
+
+  const showCompletedSession =
+    completed &&
+    (Boolean(intensityLabel) ||
+      Boolean(plannedDistanceLabel) ||
+      Boolean(plannedTimeLabel) ||
+      hasSessionPlanContent ||
+      Boolean(actualDistanceLabel) ||
+      Boolean(actualTimeLabelForCard) ||
+      Boolean(actualHighlightDisplay) ||
+      actualChipSlots.length > 0 ||
+      showRouteMap ||
+      Boolean(stravaSynced && workout.result?.stravaActivityId));
+
+  const useSessionCompare =
+    Boolean(hasBuilderStructure && structureDisplay && workout.structure);
+
+  const detectedIntervals =
+    completed && stravaSynced
+      ? detectIntervalsForWorkout({
+          stravaLapsCache: workout.result?.stravaLapsCache,
+          structure: workout.structure ?? null,
+          sport: workout.type,
+          unitPrefs: { unitSystem, swimDistanceUnit: swimUnit },
+        })
+      : null;
 
   return (
     <div className={cn(className)}>
@@ -1096,43 +1997,8 @@ export function AthleteWorkoutDetailCard({
           />
         ) : null}
 
-        {metricsBelowMap ? null : completed && stravaPrimary.length > 0 ? (
-          <CompletedStravaMetricsRows
-            primary={stravaPrimary}
-            extra={stravaExtra}
-            tone={heroTone}
-            compactHero={compactHero}
-          />
-        ) : completed ? (
-          <div className={metricsRowClass}>
-            <HeroMetricColumn
-              tone={heroTone}
-              label="Distance"
-              value={actualDistanceParts?.value ?? null}
-              unit={
-                actualDistanceParts?.unit ||
-                (config.showDistance ? config.distanceUnit : null)
-              }
-              planned={plannedDistanceCaption}
-              icon={<Link2 className="h-3 w-3" strokeWidth={1.75} />}
-            />
-            <div className={dividerClass} />
-            <HeroMetricColumn
-              tone={heroTone}
-              label="Time"
-              value={actualTimeLabel ?? null}
-              planned={plannedTimeCaption}
-              icon={<Clock className="h-3 w-3" strokeWidth={1.75} />}
-            />
-            <div className={dividerClass} />
-            <HeroMetricColumn
-              tone={heroTone}
-              label={thirdMetric?.label ?? "Avg pace"}
-              value={thirdMetric?.value ?? null}
-              unit={thirdMetric?.unit ?? null}
-            />
-          </div>
-        ) : showMetricsRow ? (
+        {/* Completed actuals render below Planned — keep hero metrics for upcoming only. */}
+        {!completed && showMetricsRow ? (
           <div className={metricsRowClass}>
             {intensityLabel ? (
               <>
@@ -1200,154 +2066,100 @@ export function AthleteWorkoutDetailCard({
         ) : null}
       </div>
 
-      {showRouteMap && summaryPolyline ? (
-        <div className={cn("space-y-3 pb-2", compactHero ? "pt-3" : "pt-4", insetX)}>
+      {showCompletedSession ? (
+        <section
+          className={cn(
+            "border-b border-[var(--tt-line)]",
+            compactHero ? "space-y-3 py-3" : "space-y-3 py-4",
+            insetX,
+          )}
+        >
+          {intensityLabel && useSessionCompare ? (
+            <p className="text-[12px] font-semibold text-[var(--tt-ink-soft)]">
+              {sportLabel}
+              {" · "}
+              {intensityLabel}
+            </p>
+          ) : null}
+
+          {useSessionCompare && structureDisplay && workout.structure ? (
+            <SessionCompareCard
+              structure={workout.structure}
+              structureDisplay={structureDisplay}
+              durationMinutes={workout.plannedDuration ?? undefined}
+              plannedDistance={plannedDistanceLabel}
+              plannedTime={plannedTimeLabel}
+              workout={workout}
+              actualHighlight={actualHighlightDisplay}
+              actualDistance={actualDistanceLabel}
+              actualTime={actualTimeLabelForCard}
+              actualChips={actualChipSlots}
+              detectedIntervals={detectedIntervals}
+            />
+          ) : (
+            <>
+              {hasSessionPlanContent ? sessionPlanSection : null}
+              <CompletedActualSplit
+                workout={workout}
+                highlight={
+                  detectedIntervals
+                    ? intervalDoneHighlight(detectedIntervals)
+                    : actualHighlightDisplay
+                }
+                distanceLabel={actualDistanceLabel}
+                timeLabel={actualTimeLabelForCard}
+                chips={actualChipSlots}
+                plannedDistance={plannedDistanceLabel}
+                plannedTime={plannedTimeLabel}
+                detectedIntervals={detectedIntervals}
+              />
+            </>
+          )}
+
+          {useSessionCompare &&
+          hasIncludes &&
+          workout.structure?.includeItems ? (
+            <section className="rounded-[8px] bg-[var(--tt-sidebar)] px-3 py-2.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+                Include
+              </p>
+              <div className="mt-1.5">
+                <IncludeItemsSummary items={workout.structure.includeItems} />
+              </div>
+            </section>
+          ) : null}
+
+          {showRouteMap && summaryPolyline ? (
+            <ActivityRouteMap
+              summaryPolyline={summaryPolyline}
+              routeColor={sportColor}
+              className="w-full"
+            />
+          ) : null}
+          {stravaSynced && workout.result?.stravaActivityId ? (
+            <ActivityLapsWidget
+              workoutId={workout.id}
+              sport={workout.type}
+              initialCache={workout.result?.stravaLapsCache}
+              className="mx-0 mt-0"
+            />
+          ) : null}
+        </section>
+      ) : null}
+
+      {!completed && showRouteMap && summaryPolyline ? (
+        <div
+          className={cn("space-y-3 pb-2", compactHero ? "pt-3" : "pt-4", insetX)}
+        >
           <ActivityRouteMap
             summaryPolyline={summaryPolyline}
             routeColor={sportColor}
             className="w-full"
           />
-          {metricsBelowMap && stravaPrimary.length > 0 ? (
-            <CompletedStravaMetricsRows
-              primary={stravaPrimary}
-              extra={stravaExtra}
-              tone="light"
-              compactHero={compactHero}
-              flushTop
-            />
-          ) : metricsBelowMap ? (
-            <div className={metricRowClass({ tone: "light", compactHero, flushTop: true })}>
-              <HeroMetricColumn
-                tone="light"
-                label="Distance"
-                value={actualDistanceParts?.value ?? null}
-                unit={
-                  actualDistanceParts?.unit ||
-                  (config.showDistance ? config.distanceUnit : null)
-                }
-                planned={plannedDistanceCaption}
-                icon={<Link2 className="h-3 w-3" strokeWidth={1.75} />}
-              />
-              <div className={metricDividerClass("light")} />
-              <HeroMetricColumn
-                tone="light"
-                label="Time"
-                value={actualTimeLabel ?? null}
-                planned={plannedTimeCaption}
-                icon={<Clock className="h-3 w-3" strokeWidth={1.75} />}
-              />
-              <div className={metricDividerClass("light")} />
-              <HeroMetricColumn
-                tone="light"
-                label={thirdMetric?.label ?? "Avg pace"}
-                value={thirdMetric?.value ?? null}
-                unit={thirdMetric?.unit ?? null}
-              />
-            </div>
-          ) : null}
         </div>
       ) : null}
 
-      {completed && stravaSynced && workout.result?.stravaActivityId ? (
-        <ActivityLapsWidget
-          workoutId={workout.id}
-          sport={workout.type}
-          initialCache={workout.result?.stravaLapsCache}
-          className={cn(compactHero ? "mx-2.5 mt-3" : "mx-5 mt-4")}
-        />
-      ) : null}
-
-      {/* Intensity graph — run/bike builders only (not Strength / HYROX) */}
-      {(hasBuilderStructure || hasIncludes) &&
-      workout.structure &&
-      workout.type !== WorkoutType.STRENGTH &&
-      workout.type !== WorkoutType.HYROX ? (
-        <div className={cn(compactHero ? "pt-4" : "pt-6", insetX)}>
-          <WorkoutStructureChart
-            structure={workout.structure}
-            durationMinutes={workout.plannedDuration ?? undefined}
-            size="md"
-            showCaption
-            tone={
-              statusChrome && completed
-                ? "completed"
-                : statusChrome && skipped
-                  ? "skipped"
-                  : "default"
-            }
-          />
-        </div>
-      ) : null}
-
-      {hasSwimStructure && workout.swimStructure ? (
-        <section className={cn("space-y-2 py-4", insetX)}>
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
-            Workout details
-          </p>
-          <SwimWorkoutBuilder
-            sections={workout.swimStructure.sections}
-            onChange={() => {}}
-            readOnly
-          />
-        </section>
-      ) : hasV2Structure && structureV2 ? (
-        <>
-          <StructureV2AthletePreview
-            structure={structureV2}
-            compactHero={compactHero}
-            initialThumbnails={workout.exerciseThumbnails}
-          />
-          {hasIncludes && workout.structure?.includeItems ? (
-            <section className={cn(insetMX, "mb-4 mt-2 rounded-[8px] bg-[var(--tt-sidebar)] px-3 py-2.5")}>
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
-                Include
-              </p>
-              <div className="mt-1.5">
-                <IncludeItemsSummary items={workout.structure.includeItems} />
-              </div>
-            </section>
-          ) : null}
-        </>
-      ) : hasBuilderStructure && structureDisplay ? (
-        <>
-          <div className="divide-y divide-[var(--tt-line)]">
-            {structureDisplay.blocks.map((block) => (
-              <StructureRow key={block.id} block={block} compactHero={compactHero} />
-            ))}
-          </div>
-          {hasIncludes && workout.structure?.includeItems ? (
-            <section className={cn(insetMX, "mb-4 mt-2 rounded-[8px] bg-[var(--tt-sidebar)] px-3 py-2.5")}>
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
-                Include
-              </p>
-              <div className="mt-1.5">
-                <IncludeItemsSummary items={workout.structure.includeItems} />
-              </div>
-            </section>
-          ) : null}
-        </>
-      ) : hasIncludes && workout.structure?.includeItems ? (
-        <section className={cn(insetMX, "mb-4 space-y-2 rounded-[8px] bg-[var(--tt-sidebar)] px-3 py-2.5")}>
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
-            Include
-          </p>
-          <IncludeItemsSummary items={workout.structure.includeItems} />
-          {showDescriptionDetails && fullDescription ? (
-            <p className="whitespace-pre-wrap pt-1 text-[14px] leading-relaxed text-[var(--tt-ink)]">
-              {fullDescription}
-            </p>
-          ) : null}
-        </section>
-      ) : showDescriptionDetails && fullDescription ? (
-        <section className={cn("space-y-1.5 pb-4 pt-4 sm:pt-5", insetX)}>
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
-            Session plan
-          </p>
-          <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-[var(--tt-ink)]">
-            {fullDescription}
-          </p>
-        </section>
-      ) : null}
+      {!completed ? sessionPlanSection : null}
 
       {workout.planSource ? (
         <section className={cn("space-y-1 py-4", insetX)}>

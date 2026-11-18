@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import {
   Activity,
   ChevronRight,
@@ -8,12 +8,23 @@ import {
   HeartPulse,
   Info,
   Lightbulb,
+  Maximize2,
+  Minimize2,
   Minus,
   TrendingUp,
   X,
   Zap,
   type LucideIcon,
 } from 'lucide-react'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import {
   Dialog,
   DialogClose,
@@ -26,6 +37,7 @@ import { cn } from '@/lib/utils'
 import type {
   PhysiologyDashboardVm,
   PhysiologyMetricCardVm,
+  PhysiologyTrendPoint,
   PhysiologyTrendSeriesVm,
   TrainingTone,
 } from '@/lib/coach-engine/physiology/dashboard'
@@ -383,19 +395,23 @@ function InsightIcon({ kind }: { kind: InsightCard['icon'] }) {
   )
 }
 
-/* ─── sparkline (detail only) ─── */
+/* ─── sparklines ─── */
 
 const SPARK_W = 240
 const SPARK_H = 48
 const SPARK_PAD_X = 8
 const SPARK_PAD_Y = 8
 
-function sparkLayout(values: number[]) {
+function sparkLayout(
+  values: number[],
+  width = SPARK_W,
+  height = SPARK_H,
+) {
   const min = Math.min(...values)
   const max = Math.max(...values)
   const span = max - min || 1
-  const innerW = SPARK_W - SPARK_PAD_X * 2
-  const innerH = SPARK_H - SPARK_PAD_Y * 2
+  const innerW = width - SPARK_PAD_X * 2
+  const innerH = height - SPARK_PAD_Y * 2
   const step = values.length <= 1 ? 0 : innerW / (values.length - 1)
   const coords = values.map((v, i) => ({
     x: SPARK_PAD_X + i * step,
@@ -407,17 +423,55 @@ function sparkLayout(values: number[]) {
   return { coords, path }
 }
 
+type TrendChartRow = {
+  label: string
+  fullDate: string
+  value: number
+  inProgress?: boolean
+}
+
+function formatTrendDate(iso: string) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso)
+    ? new Date(`${iso}T12:00:00`)
+    : new Date(iso)
+  return d.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  })
+}
+
+/** Inclusive calendar span between first and last snapshot. */
+function describeTrendPeriod(points: PhysiologyTrendPoint[]): {
+  startIso: string
+  endIso: string
+  durationLabel: string
+} | null {
+  if (points.length < 2) return null
+  const startIso = points[0]!.asOf
+  const endIso = points[points.length - 1]!.asOf
+  const start = new Date(startIso)
+  const end = new Date(endIso)
+  const dayMs = 24 * 60 * 60 * 1000
+  const days = Math.max(
+    1,
+    Math.round((end.getTime() - start.getTime()) / dayMs),
+  )
+  const weeks = days / 7
+  const durationLabel =
+    weeks >= 1.5
+      ? `~${Math.round(weeks)} weeks`
+      : days === 1
+        ? '1 day'
+        : `${days} days`
+  return { startIso, endIso, durationLabel }
+}
+
 function MiniTrend({ series }: { series: PhysiologyTrendSeriesVm }) {
   const values = series.points.map((p) => p.value)
   const { path, coords } = sparkLayout(values)
   const stroke = toneStroke(series.rating.tone)
   const first = series.points[0]
   const last = series.points[series.points.length - 1]
-  const fmt = (iso: string) =>
-    new Date(iso).toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-    })
 
   return (
     <div>
@@ -452,9 +506,461 @@ function MiniTrend({ series }: { series: PhysiologyTrendSeriesVm }) {
         ))}
       </svg>
       <div className="mt-1 flex justify-between text-[10px] tabular-nums text-[var(--tt-ink-faint)]">
-        <span>{first ? fmt(first.asOf) : ''}</span>
-        <span>{last ? fmt(last.asOf) : ''}</span>
+        <span>{first ? formatTrendDate(first.asOf) : ''}</span>
+        <span>{last ? formatTrendDate(last.asOf) : ''}</span>
       </div>
+    </div>
+  )
+}
+
+function useTrendChartModel(series: PhysiologyTrendSeriesVm) {
+  const chartData: TrendChartRow[] = useMemo(
+    () =>
+      series.points.map((p) => ({
+        label: formatTrendDate(p.asOf),
+        fullDate: formatTrendDate(p.asOf),
+        value: p.value,
+        inProgress: p.inProgress,
+      })),
+    [series.points],
+  )
+
+  const yDomain = useMemo(() => {
+    const vals = chartData.map((d) => d.value)
+    const min = Math.min(...vals)
+    const max = Math.max(...vals)
+    const pad = Math.max((max - min) * 0.12, max * 0.04, 1)
+    const lo =
+      series.unit === 'km' || series.unit === 'km/wk'
+        ? Math.max(0, Math.floor(min - pad))
+        : Math.floor(min - pad)
+    const hi = Math.ceil(max + pad)
+    return [lo, hi] as [number, number]
+  }, [chartData, series.unit])
+
+  const last = series.points[series.points.length - 1]
+  const lastInProgress = Boolean(last?.inProgress)
+  const delta = series.delta
+  const deltaLabel =
+    delta == null
+      ? null
+      : `${delta > 0 ? '+' : ''}${formatValue(delta, series.unit)}`
+  const latestLabel =
+    last != null
+      ? `${formatValue(last.value, series.unit)}${series.unit ? ` ${series.unit}` : ''}`
+      : null
+
+  return {
+    chartData,
+    yDomain,
+    last,
+    lastInProgress,
+    delta,
+    deltaLabel,
+    latestLabel,
+  }
+}
+
+function TrendAreaPlot({
+  series,
+  chartData,
+  yDomain,
+  heightClass,
+  showAllDots = false,
+  dense = false,
+}: {
+  series: PhysiologyTrendSeriesVm
+  chartData: TrendChartRow[]
+  yDomain: [number, number]
+  heightClass: string
+  showAllDots?: boolean
+  dense?: boolean
+}) {
+  const reactId = useId()
+  const fillId = `trend-area-${series.id}-${reactId.replace(/:/g, '')}`
+  const stroke = 'var(--tt-ink)'
+
+  return (
+    <div className={cn('w-full', heightClass)}>
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart
+          data={chartData}
+          margin={{
+            top: 8,
+            right: dense ? 8 : 12,
+            left: 0,
+            bottom: dense ? 0 : 4,
+          }}
+        >
+          <defs>
+            <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={stroke} stopOpacity={0.18} />
+              <stop offset="100%" stopColor={stroke} stopOpacity={0} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid
+            strokeDasharray="3 3"
+            vertical={false}
+            stroke="color-mix(in oklab, var(--tt-ink) 8%, transparent)"
+          />
+          <XAxis
+            dataKey="label"
+            tick={{ fontSize: dense ? 10 : 11, fill: 'var(--tt-ink-faint)' }}
+            tickLine={false}
+            axisLine={false}
+            interval="preserveStartEnd"
+            minTickGap={dense ? 28 : 36}
+            tickMargin={6}
+          />
+          <YAxis
+            domain={yDomain}
+            width={dense ? 36 : 42}
+            tick={{ fontSize: dense ? 10 : 11, fill: 'var(--tt-ink-faint)' }}
+            tickLine={false}
+            axisLine={false}
+            tickCount={dense ? 4 : 5}
+            tickFormatter={(v: number) =>
+              Number.isInteger(v) ? String(v) : String(Math.round(v))
+            }
+          />
+          <Tooltip
+            cursor={{
+              stroke: 'var(--tt-ink-faint)',
+              strokeWidth: 1,
+              strokeDasharray: '4 4',
+            }}
+            content={({ active, payload }) => {
+              if (!active || !payload?.[0]) return null
+              const row = payload[0].payload as TrendChartRow
+              return (
+                <div className="rounded-[8px] border border-[var(--tt-line)] bg-white px-2.5 py-1.5 shadow-sm">
+                  <p className="text-[12px] font-semibold tabular-nums text-[var(--tt-ink)]">
+                    {formatValue(row.value, series.unit)}
+                    {series.unit ? ` ${series.unit}` : ''}
+                  </p>
+                  <p className="text-[10px] text-[var(--tt-ink-faint)]">
+                    {row.inProgress
+                      ? 'This week · in progress'
+                      : row.fullDate}
+                  </p>
+                </div>
+              )
+            }}
+          />
+          <Area
+            type="monotone"
+            dataKey="value"
+            stroke={stroke}
+            strokeWidth={dense ? 2 : 2.5}
+            fill={`url(#${fillId})`}
+            dot={(props) => {
+              const { cx, cy, index, payload } = props
+              if (cx == null || cy == null) return null
+              const row = payload as TrendChartRow
+              const isLast = index === chartData.length - 1
+              if (!showAllDots && !isLast && !row.inProgress) return null
+              return (
+                <circle
+                  key={`dot-${index}`}
+                  cx={cx}
+                  cy={cy}
+                  r={showAllDots ? 3 : 3.5}
+                  fill={row.inProgress ? '#fff' : stroke}
+                  stroke={stroke}
+                  strokeWidth={2}
+                  strokeDasharray={row.inProgress ? '2 2' : undefined}
+                />
+              )
+            }}
+            activeDot={{
+              r: 5,
+              fill: stroke,
+              stroke: '#fff',
+              strokeWidth: 2,
+            }}
+            isAnimationActive={false}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  )
+}
+
+function TrendDeltaChip({
+  delta,
+  deltaLabel,
+}: {
+  delta: number | null
+  deltaLabel: string | null
+}) {
+  if (deltaLabel == null) return null
+  return (
+    <span
+      className={cn(
+        'shrink-0 rounded-[4px] px-1.5 py-0.5 text-[12px] font-semibold tabular-nums',
+        delta != null && delta > 0
+          ? 'bg-[var(--tt-good-soft)] text-[var(--tt-good)]'
+          : delta != null && delta < 0
+            ? 'bg-[var(--color-tt-skipped-bg)] text-[var(--color-destructive)]'
+            : 'bg-[var(--tt-wash)] text-[var(--tt-ink-soft)]',
+      )}
+    >
+      {deltaLabel}
+    </span>
+  )
+}
+
+function TrendCard({
+  series,
+  onExpand,
+}: {
+  series: PhysiologyTrendSeriesVm
+  onExpand: (id: string) => void
+}) {
+  const {
+    chartData,
+    yDomain,
+    lastInProgress,
+    delta,
+    deltaLabel,
+    latestLabel,
+  } = useTrendChartModel(series)
+
+  return (
+    <div className="rounded-[var(--radius-xl)] border border-[var(--tt-line)] bg-white p-3.5 sm:p-4">
+      <div className="flex items-start justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => onExpand(series.id)}
+          className="min-w-0 flex-1 text-left"
+        >
+          <p className="text-[12px] font-semibold text-[var(--tt-ink)]">
+            {series.label}
+          </p>
+          {latestLabel ? (
+            <p className="mt-0.5 text-[18px] font-bold tabular-nums tracking-tight text-[var(--tt-ink)]">
+              {latestLabel}
+              {lastInProgress ? (
+                <span className="ml-1.5 align-middle text-[10px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+                  in progress
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <TrendDeltaChip delta={delta} deltaLabel={deltaLabel} />
+          <button
+            type="button"
+            onClick={() => onExpand(series.id)}
+            className="inline-flex size-8 items-center justify-center rounded-[6px] text-[var(--tt-ink-soft)] transition-colors hover:bg-[var(--tt-wash)] hover:text-[var(--tt-ink)]"
+            aria-label={`Expand ${series.label} chart`}
+          >
+            <Maximize2 className="size-3.5" aria-hidden />
+          </button>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => onExpand(series.id)}
+        className="mt-3 block w-full text-left"
+        aria-label={`Expand ${series.label} chart`}
+      >
+        <TrendAreaPlot
+          series={series}
+          chartData={chartData}
+          yDomain={yDomain}
+          heightClass="h-[100px]"
+          dense
+        />
+      </button>
+    </div>
+  )
+}
+
+function ExpandedTrendView({
+  series,
+  trends,
+  onSelect,
+  onCollapse,
+  onOpenDetail,
+}: {
+  series: PhysiologyTrendSeriesVm
+  trends: PhysiologyTrendSeriesVm[]
+  onSelect: (id: string) => void
+  onCollapse: () => void
+  onOpenDetail: (id: string) => void
+}) {
+  const {
+    chartData,
+    yDomain,
+    lastInProgress,
+    delta,
+    deltaLabel,
+    latestLabel,
+  } = useTrendChartModel(series)
+  const period = describeTrendPeriod(series.points)
+
+  return (
+    <div className="rounded-[var(--radius-xl)] border border-[var(--tt-line)] bg-[var(--tt-wash)]/40 p-3.5 sm:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[12px] font-semibold text-[var(--tt-ink)]">
+            {series.label}
+          </p>
+          {latestLabel ? (
+            <p className="mt-1 text-[22px] font-bold tabular-nums tracking-tight text-[var(--tt-ink)] sm:text-[24px]">
+              {latestLabel}
+              {lastInProgress ? (
+                <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-faint)]">
+                  in progress
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+          {period ? (
+            <p className="mt-1 text-[12px] text-[var(--tt-ink-soft)]">
+              {formatTrendDate(period.startIso)} –{' '}
+              {formatTrendDate(period.endIso)}
+              <span className="text-[var(--tt-ink-faint)]">
+                {' '}
+                · {period.durationLabel}
+              </span>
+            </p>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <TrendDeltaChip delta={delta} deltaLabel={deltaLabel} />
+          <button
+            type="button"
+            onClick={() => onOpenDetail(series.id)}
+            className="rounded-[6px] border border-[var(--tt-line)] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[var(--tt-ink-soft)] transition-colors hover:text-[var(--tt-ink)]"
+          >
+            Details
+          </button>
+          <button
+            type="button"
+            onClick={onCollapse}
+            className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--tt-line)] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[var(--tt-ink)] transition-colors hover:bg-[var(--tt-wash)]"
+          >
+            <Minimize2 className="size-3.5" aria-hidden />
+            Collapse
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+        {trends.map((t) => {
+          const active = t.id === series.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onSelect(t.id)}
+              className={cn(
+                'shrink-0 rounded-[6px] px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                active
+                  ? 'bg-[var(--tt-ink)] text-white'
+                  : 'bg-white text-[var(--tt-ink-soft)] ring-1 ring-[var(--tt-line)] hover:text-[var(--tt-ink)]',
+              )}
+            >
+              {t.label}
+            </button>
+          )
+        })}
+      </div>
+
+      <div className="mt-4 rounded-[var(--radius-xl)] border border-[var(--tt-line)] bg-white p-3 sm:p-4">
+        <TrendAreaPlot
+          series={series}
+          chartData={chartData}
+          yDomain={yDomain}
+          heightClass="h-[180px] sm:h-[220px]"
+          showAllDots
+        />
+      </div>
+    </div>
+  )
+}
+
+function TrendsOverTime({
+  trends,
+  onOpen,
+}: {
+  trends: PhysiologyTrendSeriesVm[]
+  onOpen: (metricId: string) => void
+}) {
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const period = useMemo(() => {
+    const primary = trends[0]
+    return primary ? describeTrendPeriod(primary.points) : null
+  }, [trends])
+  const hasInProgress = trends.some((t) =>
+    t.points.some((p) => p.inProgress),
+  )
+  const expanded =
+    expandedId != null
+      ? (trends.find((t) => t.id === expandedId) ?? null)
+      : null
+
+  return (
+    <div className="rounded-[var(--radius-2xl)] border border-[var(--tt-line)] bg-white p-4 sm:p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-soft)]">
+            Trends over time
+          </p>
+          <p className="mt-0.5 text-[13px] font-semibold text-[var(--tt-ink)]">
+            {period
+              ? `${formatTrendDate(period.startIso)} – ${formatTrendDate(period.endIso)}`
+              : 'How your fitness profile is moving'}
+          </p>
+          {hasInProgress ? (
+            <p className="mt-1 text-[11px] text-[var(--tt-ink-soft)]">
+              Open point = this week still in progress. Expand a chart for a
+              closer look.
+            </p>
+          ) : (
+            <p className="mt-1 text-[11px] text-[var(--tt-ink-soft)]">
+              Expand any chart to view it larger on this page.
+            </p>
+          )}
+        </div>
+        {period ? (
+          <p className="text-[11px] text-[var(--tt-ink-faint)]">
+            {period.durationLabel}
+          </p>
+        ) : null}
+      </div>
+
+      {trends.length > 0 ? (
+        <div className="mt-[var(--tt-space-stack)]">
+          {expanded ? (
+            <ExpandedTrendView
+              series={expanded}
+              trends={trends}
+              onSelect={setExpandedId}
+              onCollapse={() => setExpandedId(null)}
+              onOpenDetail={onOpen}
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {trends.map((series) => (
+                <TrendCard
+                  key={series.id}
+                  series={series}
+                  onExpand={setExpandedId}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <p className="mt-[var(--tt-space-stack)] text-[12px] leading-snug text-[var(--tt-ink-soft)]">
+          Trends appear after a few days of synced training.
+        </p>
+      )}
     </div>
   )
 }
@@ -960,7 +1466,13 @@ export function PhysiologyDashboard({
         ))}
       </div>
 
-      {/* 3. Bottom strip: Insights · Profile shape · How to read 0–100 */}
+      {/* 3. Trends over time */}
+      <TrendsOverTime
+        trends={data.trends}
+        onOpen={openMetricById}
+      />
+
+      {/* 4. Bottom strip: Insights · Profile shape · How to read 0–100 */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3 lg:items-stretch">
         <div className="rounded-[var(--radius-2xl)] border border-[var(--tt-line)] bg-white px-4 py-3.5 sm:px-5">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-soft)]">

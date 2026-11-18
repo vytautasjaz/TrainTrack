@@ -62,3 +62,14 @@ export type {
   PhysiologyTrendPoint,
   PhysiologyTrendSeriesVm,
 } from './dashboard'
+export {
+  countDistinctUtcWeeks,
+  ensurePhysiologyHistoryBackfill,
+  selectWeekEndsForBackfill,
+  sliceCollectedDataAsOf,
+  utcMondayKey,
+  utcSundayKeyFromMonday,
+  PHYSIOLOGY_BACKFILL_LOOKBACK_WEEKS,
+  PHYSIOLOGY_BACKFILL_MAX_INSERTS,
+  PHYSIOLOGY_BACKFILL_MIN_WEEKS,
+} from './backfill'

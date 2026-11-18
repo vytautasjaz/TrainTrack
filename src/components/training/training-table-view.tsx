@@ -613,13 +613,14 @@ export function TrainingTableView({
       >
         <div
           ref={scrollRef}
-          className="relative min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable] max-lg:h-full"
+          className="relative min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable] max-lg:h-full max-lg:px-0 lg:pr-0"
           aria-busy={loadingPast || loadingFuture}
         >
+          <div className="tt-list-plan-board min-h-full max-lg:min-h-0 max-lg:rounded-none max-lg:border-x-0 max-lg:border-b-0 max-lg:shadow-none">
           {/* Zero-height sticky overlays — load labels must not shift scroll height */}
           <div className="pointer-events-none sticky top-0 z-10 h-0 overflow-visible">
             {loadingPast ? (
-              <p className="bg-background/80 py-1.5 text-center text-[10px] text-muted-foreground/80 backdrop-blur-[1px]">
+              <p className="bg-[var(--tt-v2-week-board,#fff)]/90 py-1.5 text-center text-[10px] text-muted-foreground/80 backdrop-blur-[1px]">
                 Loading earlier…
               </p>
             ) : null}
@@ -628,7 +629,7 @@ export function TrainingTableView({
           {/* Column headers — sticky, desktop only; match row column geometry */}
           <div
             data-list-col-header
-            className="sticky top-0 z-10 hidden w-full items-center border-b border-[var(--tt-line,#ebebeb)] bg-background/98 backdrop-blur-[2px] lg:flex"
+            className="sticky top-0 z-10 hidden w-full items-center border-b border-[var(--tt-line,#ebebeb)] bg-[var(--tt-v2-week-board,#fff)] lg:flex"
           >
             <div className="flex w-[5rem] shrink-0 items-center justify-center border-r border-[var(--tt-line,#ebebeb)] px-1.5 py-2.5">
               <p className="text-center text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--tt-ink-faint,#9a9a9a)]">
@@ -656,7 +657,7 @@ export function TrainingTableView({
             </div>
           </div>
 
-          {/* Flat table — mobile: no wrapper; desktop: rounded card */}
+          {/* Day rows sit on the white board so the app gradient doesn’t show through */}
           <div className="w-full pb-2 max-lg:pb-0">
             <div ref={topSentinelRef} className="h-px w-full" aria-hidden />
 
@@ -877,10 +878,11 @@ export function TrainingTableView({
 
           <div className="pointer-events-none sticky bottom-0 z-10 h-0 overflow-visible">
             {loadingFuture ? (
-              <p className="absolute inset-x-0 bottom-0 bg-background/80 py-1.5 text-center text-[10px] text-muted-foreground/80 backdrop-blur-[1px]">
+              <p className="absolute inset-x-0 bottom-0 bg-[var(--tt-v2-week-board,#fff)]/90 py-1.5 text-center text-[10px] text-muted-foreground/80 backdrop-blur-[1px]">
                 Loading later…
               </p>
             ) : null}
+          </div>
           </div>
         </div>
 

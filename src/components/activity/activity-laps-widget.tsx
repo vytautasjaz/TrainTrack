@@ -325,14 +325,31 @@ function SplitBars({
   if (!showChart) return null
 
   const n = rows.length
-  const gap = n > 14 ? 0.7 : 1.35
-  const barW = (100 - gap * (n - 1)) / n
-  const radius = Math.min(1.8, barW * 0.22)
+  const gap = n > 14 ? 0.55 : 1.1
+  // Column width follows covered distance — longer laps read as wider bars.
+  const weights = rows.map((row) => Math.max(row.distanceM, 1))
+  const weightSum = weights.reduce((sum, w) => sum + w, 0)
+  const usable = Math.max(100 - gap * Math.max(n - 1, 0), 1)
+  const barWidths = weights.map((w) => (w / weightSum) * usable)
+  const barXs = barWidths.reduce<number[]>((xs, barW, i) => {
+    const prev = i === 0 ? 0 : xs[i - 1]! + barWidths[i - 1]! + gap
+    xs.push(prev)
+    return xs
+  }, [])
   const bars = rows.map((row, i) => {
+    const barW = barWidths[i]!
     const h = Math.max(22, ((row.avgSpeedMps - floor) / span) * 78)
-    const x = i * (barW + gap)
+    const x = barXs[i]!
     const y = 100 - h
-    return { ...row, h, x, y, path: roundedBarPath(x, y, barW, h, radius) }
+    const radius = Math.min(1.8, barW * 0.22)
+    return {
+      ...row,
+      h,
+      x,
+      y,
+      barW,
+      path: roundedBarPath(x, y, barW, h, radius),
+    }
   })
   const showValueLabels = showBars && n <= 16
   const elevPath = elev ? overlayPath(elev, true, 36, 100) : null
@@ -354,7 +371,7 @@ function SplitBars({
                   key={`val-${bar.index}-${bar.elapsedSec}`}
                   className="pointer-events-none absolute z-[2] -translate-x-1/2 text-[12px] font-semibold tabular-nums text-[var(--tt-ink,#111)]"
                   style={{
-                    left: `${bar.x + barW / 2}%`,
+                    left: `${bar.x + bar.barW / 2}%`,
                     bottom: `calc(${bar.h}% + 8px)`,
                   }}
                 >
@@ -417,13 +434,14 @@ function SplitBars({
           ) : null}
         </svg>
       </div>
-      <div className="mt-2 flex">
-        {rows.map((row) => (
+      <div className="mt-2 flex gap-0">
+        {bars.map((bar) => (
           <span
-            key={`label-${row.index}-${row.elapsedSec}`}
-            className="min-w-0 flex-1 truncate text-center text-[13px] tabular-nums text-[var(--tt-ink-faint,#9a9a9a)]"
+            key={`label-${bar.index}-${bar.elapsedSec}`}
+            className="min-w-0 truncate text-center text-[13px] tabular-nums text-[var(--tt-ink-faint,#9a9a9a)]"
+            style={{ flexGrow: Math.max(bar.distanceM, 1), flexBasis: 0 }}
           >
-            {row.label}
+            {bar.label}
           </span>
         ))}
       </div>

@@ -1,5 +1,7 @@
 import { collectAthleteData } from '@/lib/coach-engine/collect'
 import { buildAthleteState, parseAthleteLevel } from '@/lib/coach-engine/state'
+import type { CollectedWeek } from '@/lib/coach-engine/types'
+import { parseDateOnly } from '@/lib/dates'
 import { buildAthletePhysiologyModel } from './build-apm'
 import { buildAthleteFingerprint } from './fingerprint'
 import { mergeFingerprintWithPrior, applyPriorValuesToModel } from './merge'
@@ -13,6 +15,15 @@ import {
   savePhysiologySnapshotThrottled,
   type StoredPhysiologySnapshot,
 } from './store'
+import {
+  ensurePhysiologyHistoryBackfill,
+  utcMondayKey,
+  utcSundayKeyFromMonday,
+} from './backfill'
+import { todayDateOnly } from '@/lib/dates'
+
+/** Snapshots loaded for Fitness trends (~6 months of weekly/daily points). */
+const PHYSIOLOGY_HISTORY_LIMIT = 26
 import type {
   AthleteFingerprint,
   AthletePhysiologyModel,
@@ -64,6 +75,8 @@ export type PhysiologyTrendPoint = {
   value: number
   /** Real DB snapshot vs live recompute vs inferred prior. */
   kind: 'snapshot' | 'live' | 'estimated'
+  /** Current calendar week — totals can still rise. */
+  inProgress?: boolean
 }
 
 export type PhysiologyTrendSeriesVm = {
@@ -160,12 +173,18 @@ function cardFromTolerance(
   }
 }
 
-function buildCards(model: AthletePhysiologyModel): PhysiologyMetricCardVm[] {
+function buildCards(
+  model: AthletePhysiologyModel,
+  opts?: { currentWeekInProgress?: boolean },
+): PhysiologyMetricCardVm[] {
   const ctx: ProfileRatingContext = {
     aerobicBase: model.aerobic.aerobicStrength.value,
     thresholdCapacity: model.threshold.thresholdStrength.value,
     vo2Fitness: model.intensity.vo2Response.value,
   }
+  const volumeExplanation = opts?.currentWeekInProgress
+    ? 'Completed run kilometres so far this week (still in progress) vs your productive weekly range.'
+    : 'Completed run kilometres in the latest week vs your productive weekly range.'
   return [
     cardFromEnvelope(
       'aerobicStrength',
@@ -191,7 +210,7 @@ function buildCards(model: AthletePhysiologyModel): PhysiologyMetricCardVm[] {
       'Volume',
       'capacity',
       model.aerobic.volumeTolerance,
-      'Current run kilometres vs your productive weekly range.',
+      volumeExplanation,
       'km/wk',
     ),
     cardFromTolerance(
@@ -320,7 +339,7 @@ const TREND_METRICS: MetricExtractor[] = [
   },
   {
     id: 'volumeTolerance',
-    label: 'Weekly volume',
+    label: 'Weekly run volume',
     unit: 'km/wk',
     read: (m) => ({
       value: m.aerobic.volumeTolerance.current,
@@ -329,12 +348,38 @@ const TREND_METRICS: MetricExtractor[] = [
   },
 ]
 
+/** Completed run km per week from collect — source of truth for volume trends. */
+function volumeTrendPointsFromWeeks(
+  weeksNewestFirst: CollectedWeek[],
+  now: Date = todayDateOnly(),
+): PhysiologyTrendPoint[] {
+  const currentMonday = utcMondayKey(now)
+  return [...weeksNewestFirst]
+    .reverse()
+    .map((w) => {
+      const sunday = utcSundayKeyFromMonday(w.weekStart)
+      const inProgress = w.weekStart === currentMonday
+      return {
+        asOf: parseDateOnly(sunday).toISOString(),
+        value: Math.round(w.completedDistanceKm * 10) / 10,
+        kind: inProgress ? ('live' as const) : ('snapshot' as const),
+        inProgress,
+      }
+    })
+}
+
 function buildTrendSeries(
   historyOldestFirst: StoredPhysiologySnapshot[],
   live: AthletePhysiologyModel,
+  weekSummaries?: CollectedWeek[],
 ): PhysiologyTrendSeriesVm[] {
-  // Need at least two saved snapshots — don't invent a chart from one point + live/estimate.
-  if (historyOldestFirst.length < 2) return []
+  const volumeFromWeeks =
+    weekSummaries && weekSummaries.length >= 2
+      ? volumeTrendPointsFromWeeks(weekSummaries)
+      : null
+
+  // Need history (or week volume series) — don't invent a chart from one point.
+  if (historyOldestFirst.length < 2 && !volumeFromWeeks) return []
 
   const ctx: ProfileRatingContext = {
     aerobicBase: live.aerobic.aerobicStrength.value,
@@ -343,24 +388,54 @@ function buildTrendSeries(
   }
 
   return TREND_METRICS.map((metric) => {
-    const fromHistory: PhysiologyTrendPoint[] = historyOldestFirst.map((snap) => ({
-      asOf: snap.asOf.toISOString(),
-      value: metric.read(snap.model).value,
-      kind: 'snapshot',
-    }))
-
     const liveRead = metric.read(live)
     const liveAsOf = live.asOf
-    const lastHist = fromHistory[fromHistory.length - 1]
-    const series =
-      lastHist &&
-      Math.abs(lastHist.value - liveRead.value) < 0.05 &&
-      lastHist.asOf.slice(0, 10) === liveAsOf.slice(0, 10)
-        ? fromHistory
-        : [
-            ...fromHistory,
-            { asOf: liveAsOf, value: liveRead.value, kind: 'live' as const },
-          ]
+
+    let series: PhysiologyTrendPoint[]
+    if (metric.id === 'volumeTolerance' && volumeFromWeeks) {
+      // Prefer real weekly completed run km — not APM rolling averages from snapshots.
+      series = volumeFromWeeks
+    } else if (historyOldestFirst.length < 2) {
+      return {
+        id: metric.id,
+        label: metric.label,
+        unit: metric.unit,
+        points: [],
+        delta: null,
+        rating: rateProfileMetric(metric.id, liveRead.value, null, ctx),
+      }
+    } else {
+      const fromHistory: PhysiologyTrendPoint[] = historyOldestFirst.map(
+        (snap) => ({
+          asOf: snap.asOf.toISOString(),
+          value: metric.read(snap.model).value,
+          kind: 'snapshot' as const,
+        }),
+      )
+      const lastHist = fromHistory[fromHistory.length - 1]
+      const currentMonday = utcMondayKey(todayDateOnly())
+      series =
+        lastHist &&
+        Math.abs(lastHist.value - liveRead.value) < 0.05 &&
+        lastHist.asOf.slice(0, 10) === liveAsOf.slice(0, 10)
+          ? fromHistory.map((p, i) => {
+              const isLatest = i === fromHistory.length - 1
+              const sameWeek =
+                utcMondayKey(new Date(p.asOf)) === currentMonday
+              return isLatest && sameWeek
+                ? { ...p, kind: 'live' as const, inProgress: true }
+                : p
+            })
+          : [
+              ...fromHistory,
+              {
+                asOf: liveAsOf,
+                value: liveRead.value,
+                kind: 'live' as const,
+                inProgress: true,
+              },
+            ]
+    }
 
     const first = series[0]?.value
     const last = series[series.length - 1]?.value
@@ -391,21 +466,27 @@ function buildTrendSeries(
         ctx,
       ),
     }
-  })
+  }).filter((s) => s.points.length >= 2)
 }
 
 /**
  * Load or compute physiology dashboard for an athlete.
- * Cold start: builds APM from collect and may persist a throttled `recompute` snapshot.
+ * Always day-throttles a `recompute` snapshot; backfills weekly history when thin.
  */
 export async function getPhysiologyDashboard(
   athleteId: string,
 ): Promise<PhysiologyDashboardVm> {
-  const data = await collectAthleteData(athleteId, { lookbackWeeks: 10 })
+  const data = await collectAthleteData(athleteId, {
+    lookbackWeeks: 12,
+    maxSessions: 40,
+  })
   const level = parseAthleteLevel('intermediate')
   const state = buildAthleteState(data, level)
   const stored = await getLatestPhysiologySnapshot(athleteId)
-  const history = await listPhysiologySnapshots(athleteId, 12)
+  let history = await listPhysiologySnapshots(
+    athleteId,
+    PHYSIOLOGY_HISTORY_LIMIT,
+  )
 
   let model = buildAthletePhysiologyModel({ state, data })
   model = applyPriorValuesToModel({ model, prior: stored?.model })
@@ -426,29 +507,42 @@ export async function getPhysiologyDashboard(
     stored?.prediction ??
     predictResponse({ gaps, fingerprint, model })
 
-  if (!stored) {
-    try {
-      await savePhysiologySnapshotThrottled({
-        athleteId,
-        source: 'recompute',
-        model,
-        fingerprint,
-        prediction,
-      })
-    } catch {
-      // Dashboard still renders without persist.
-    }
+  try {
+    await ensurePhysiologyHistoryBackfill({
+      athleteId,
+      data,
+      history,
+      level: 'intermediate',
+    })
+  } catch {
+    // Backfill is best-effort; dashboard still renders.
   }
 
+  try {
+    await savePhysiologySnapshotThrottled({
+      athleteId,
+      source: 'recompute',
+      model,
+      fingerprint,
+      prediction,
+    })
+  } catch {
+    // Dashboard still renders without persist.
+  }
+
+  history = await listPhysiologySnapshots(athleteId, PHYSIOLOGY_HISTORY_LIMIT)
   const historyOldestFirst = [...history].reverse()
+  const latest = history[0] ?? stored
+  const currentWeekInProgress =
+    data.weekSummaries[0]?.weekStart === utcMondayKey(todayDateOnly())
 
   return {
     athleteId,
     athleteName: data.name,
-    asOf: stored?.asOf.toISOString() ?? model.asOf,
-    source: stored?.source ?? 'recompute',
-    hasSnapshot: Boolean(stored),
-    cards: buildCards(model),
+    asOf: latest?.asOf.toISOString() ?? model.asOf,
+    source: latest?.source ?? 'recompute',
+    hasSnapshot: history.length > 0 || Boolean(stored),
+    cards: buildCards(model, { currentWeekInProgress }),
     fingerprint: {
       volumeResponder: fingerprint.volumeResponder.value,
       thresholdResponder: fingerprint.thresholdResponder.value,
@@ -459,6 +553,6 @@ export async function getPhysiologyDashboard(
     prediction,
     streamFeatures: data.streamFeatures ?? null,
     historyCount: history.length,
-    trends: buildTrendSeries(historyOldestFirst, model),
+    trends: buildTrendSeries(historyOldestFirst, model, data.weekSummaries),
   }
 }

@@ -43,6 +43,8 @@ export type StructureChartBlockGroup = {
   index: number
   segments: StructureChartSegment[]
   weight: number
+  /** Builder section — used to emphasize main-set in report charts. */
+  section?: 'warmup' | 'mainSet' | 'cooldown'
 }
 
 export type StructureChartModel = {
@@ -560,6 +562,7 @@ export function buildStructureChart(
         index,
         segments,
         weight,
+        section,
       })
       index += 1
     }

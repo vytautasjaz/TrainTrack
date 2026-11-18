@@ -208,6 +208,65 @@ describe('Athlete Physiology Model Phase I', () => {
     assert.ok(model.aerobic.volumeTolerance.upperLimit < 100)
   })
 
+  it('sets volumeTolerance.current to latest week completed run km, not a 4-week avg', () => {
+    const data = fixtureData({
+      weekSummaries: [
+        {
+          weekStart: '2026-10-13',
+          planned: 4,
+          completed: 4,
+          skipped: 0,
+          plannedDistanceKm: 42,
+          completedDistanceKm: 42,
+          runPlanned: 4,
+          runCompleted: 4,
+          runDaysCompleted: 4,
+          estimatedTss: 200,
+        },
+        {
+          weekStart: '2026-10-06',
+          planned: 5,
+          completed: 5,
+          skipped: 0,
+          plannedDistanceKm: 90,
+          completedDistanceKm: 90,
+          runPlanned: 5,
+          runCompleted: 5,
+          runDaysCompleted: 5,
+          estimatedTss: 350,
+        },
+        {
+          weekStart: '2026-09-29',
+          planned: 5,
+          completed: 5,
+          skipped: 0,
+          plannedDistanceKm: 88,
+          completedDistanceKm: 88,
+          runPlanned: 5,
+          runCompleted: 5,
+          runDaysCompleted: 5,
+          estimatedTss: 340,
+        },
+        {
+          weekStart: '2026-09-22',
+          planned: 5,
+          completed: 5,
+          skipped: 0,
+          plannedDistanceKm: 85,
+          completedDistanceKm: 85,
+          runPlanned: 5,
+          runCompleted: 5,
+          runDaysCompleted: 5,
+          estimatedTss: 330,
+        },
+      ],
+    })
+    const state = buildAthleteState(data, 'intermediate')
+    const model = buildAthletePhysiologyModel({ state, data })
+    // Must be latest week (42), not ~avg(42,90,88,85) ≈ 76
+    assert.equal(model.aerobic.volumeTolerance.current, 42)
+  })
+
   it('derives fingerprint responders in 0–1 range', () => {
     const data = fixtureData()
     const state = buildAthleteState(data, 'advanced')
