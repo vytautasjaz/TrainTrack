@@ -16,9 +16,9 @@ import {
   type StoredRacePredictionSnapshot,
 } from './store'
 
-export const RACE_PRED_BACKFILL_MIN_WEEKS = 4
-export const RACE_PRED_BACKFILL_MAX_INSERTS = 8
-export const RACE_PRED_BACKFILL_LOOKBACK_WEEKS = 16
+export const RACE_PRED_BACKFILL_MIN_WEEKS = 12
+export const RACE_PRED_BACKFILL_MAX_INSERTS = 12
+export const RACE_PRED_BACKFILL_LOOKBACK_WEEKS = 26
 
 /**
  * Past completed week-ends (Sunday), newest first, skipping weeks that already
@@ -85,7 +85,7 @@ function predictAsOf(
 export async function backfillRacePredictionHistory(
   input: RacePredictionBackfillInput,
 ): Promise<StoredRacePredictionSnapshot[]> {
-  const existing = await listRacePredictionSnapshots(input.athleteId, 52)
+  const existing = await listRacePredictionSnapshots(input.athleteId, 104)
   if (countDistinctUtcWeeks(existing) >= RACE_PRED_BACKFILL_MIN_WEEKS) {
     return existing
   }
@@ -112,5 +112,5 @@ export async function backfillRacePredictionHistory(
     inserted += 1
   }
 
-  return listRacePredictionSnapshots(input.athleteId, 52)
+  return listRacePredictionSnapshots(input.athleteId, 104)
 }

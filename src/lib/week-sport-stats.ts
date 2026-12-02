@@ -15,8 +15,7 @@ export const DEFAULT_WEEK_STATS_SPORTS: WorkoutType[] = SPORT_ROW_ORDER.filter(
   (s) =>
     s !== WorkoutType.REST &&
     s !== WorkoutType.RECOVERY &&
-    s !== WorkoutType.TRIATHLON &&
-    s !== WorkoutType.HYROX,
+    s !== WorkoutType.TRIATHLON,
 )
 
 export const WEEK_STATS_SPORT_ICON_COLOR: Record<WorkoutType, string> = {
@@ -237,7 +236,8 @@ export function resolveWeekStatsSports(
     }
     sports.push(sport)
   }
-  return sports
+  // Keep overview order aligned with planner sport rows.
+  return SPORT_ROW_ORDER.filter((sport) => sports.includes(sport))
 }
 
 export function sportHasPlannedWork(
@@ -277,11 +277,21 @@ export function weekSportsWithPlannedWork(
   options?: Parameters<typeof sumSportWeekTotals>[2],
 ): WorkoutType[] {
   const allWorkouts = planDays.flatMap((d) => d.workouts)
-  return resolveWeekStatsSports(planSportRows).filter((sport) =>
-    sportHasPlannedWork(
-      sport,
-      sumSportWeekTotals(planDays, sport, options),
-      allWorkouts,
-    ),
+  // Also surface sports present in the week (e.g. HYROX) even if not in defaults.
+  const fromWeek = allWorkouts
+    .map((w) => w.type)
+    .filter(
+      (sport) =>
+        sport !== WorkoutType.REST &&
+        sport !== WorkoutType.RECOVERY &&
+        sport !== WorkoutType.TRIATHLON,
+    )
+  return resolveWeekStatsSports([...planSportRows, ...fromWeek]).filter(
+    (sport) =>
+      sportHasPlannedWork(
+        sport,
+        sumSportWeekTotals(planDays, sport, options),
+        allWorkouts,
+      ),
   )
 }

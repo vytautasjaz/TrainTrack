@@ -578,6 +578,8 @@ export async function syncStravaActivitiesForUser(
     hrZone4Max: athlete.hrZone4Max,
   })
 
+  const wasFirstSync = connection.lastSyncedAt == null
+  const historyWindowSync = Boolean(options?.fromKey?.trim())
   const window = resolveSyncWindow(options, connection.lastSyncedAt)
   const activitiesRaw = await fetchAllRecentActivities(accessToken, {
     afterUnix: window.afterUnix,
@@ -774,6 +776,25 @@ export async function syncStravaActivitiesForUser(
       where: { userId },
       data: { lastSyncedAt: new Date() },
     })
+  }
+
+  // First connect / history import: seed Fitness + Predictions from imported runs
+  // so Trends exist before the athlete opens those pages.
+  const { shouldSeedAnalyticsAfterStravaSync, seedAthleteAnalyticsAfterStravaSync } =
+    await import('@/lib/strava/seed-analytics')
+  if (
+    shouldSeedAnalyticsAfterStravaSync({
+      wasFirstSync,
+      historyWindowSync,
+      imported,
+      matched,
+    })
+  ) {
+    try {
+      await seedAthleteAnalyticsAfterStravaSync(athleteId)
+    } catch (err) {
+      console.warn('Post-Strava analytics seed skipped:', err)
+    }
   }
 
   return { scanned: activities.length, matched, imported, skipped }
@@ -1532,17 +1553,18 @@ function stravaFieldsFromActivity(activity: StravaActivity) {
 async function writeStravaFieldsToRace(raceId: string, activity: StravaActivity) {
   const race = await prisma.race.findUnique({
     where: { id: raceId },
-    select: { resultTime: true },
+    select: { id: true },
   })
   if (!race) throw new Error('Race not found')
   const fields = stravaFieldsFromActivity(activity)
+  // Always replace Strava-derived fields — supports fixing a wrong auto-match.
   await prisma.race.update({
     where: { id: raceId },
     data: {
       stravaActivityId: fields.stravaActivityId,
       stravaActivityUrl: fields.stravaActivityUrl,
       stravaActivityName: fields.stravaActivityName,
-      resultTime: race.resultTime || fields.resultTime,
+      resultTime: fields.resultTime,
       actualDistanceKm: fields.actualDistanceKm,
       actualDurationMin: fields.actualDurationMin,
       averageHeartrate: fields.averageHeartrate,
@@ -1554,7 +1576,7 @@ async function writeStravaFieldsToRace(raceId: string, activity: StravaActivity)
 async function writeStravaFieldsToRaceLeg(legId: string, activity: StravaActivity) {
   const leg = await prisma.raceLeg.findUnique({
     where: { id: legId },
-    select: { resultTime: true },
+    select: { id: true },
   })
   if (!leg) throw new Error('Race leg not found')
   const fields = stravaFieldsFromActivity(activity)
@@ -1564,7 +1586,7 @@ async function writeStravaFieldsToRaceLeg(legId: string, activity: StravaActivit
       stravaActivityId: fields.stravaActivityId,
       stravaActivityUrl: fields.stravaActivityUrl,
       stravaActivityName: fields.stravaActivityName,
-      resultTime: leg.resultTime || fields.resultTime,
+      resultTime: fields.resultTime,
       actualDistanceKm: fields.actualDistanceKm,
       actualDurationMin: fields.actualDurationMin,
       averageHeartrate: fields.averageHeartrate,
@@ -1588,14 +1610,14 @@ export async function attachStravaActivityToRaceForAthlete(
   if (race.type === 'TRIATHLON') {
     throw new Error('Link Strava on each triathlon leg instead')
   }
-  if (race.stravaActivityId) {
-    throw new Error('Detach the current Strava activity before linking another')
-  }
 
   const numericId = Number(activityId)
   if (!Number.isFinite(numericId)) throw new Error('Invalid Strava activity')
   const id = String(numericId)
-  await assertActivityFreeForRace(id, { raceId, athleteId })
+  // Same activity already linked — no-op refresh still rewrites fields below.
+  if (race.stravaActivityId !== id) {
+    await assertActivityFreeForRace(id, { raceId, athleteId })
+  }
 
   const accessToken = await getValidAccessToken(userId)
   const activity = await fetchStravaActivity(accessToken, numericId)
@@ -1657,18 +1679,17 @@ export async function attachStravaActivityToRaceLegForAthlete(
   if (!raceLegSupportsStrava(leg.kind)) {
     throw new Error('Transitions cannot link Strava activities')
   }
-  if (leg.stravaActivityId) {
-    throw new Error('Detach the current Strava activity before linking another')
-  }
 
   const numericId = Number(activityId)
   if (!Number.isFinite(numericId)) throw new Error('Invalid Strava activity')
   const id = String(numericId)
-  await assertActivityFreeForRace(id, {
-    raceId: leg.raceId,
-    legId,
-    athleteId,
-  })
+  if (leg.stravaActivityId !== id) {
+    await assertActivityFreeForRace(id, {
+      raceId: leg.raceId,
+      legId,
+      athleteId,
+    })
+  }
 
   const accessToken = await getValidAccessToken(userId)
   const activity = await fetchStravaActivity(accessToken, numericId)

@@ -101,21 +101,25 @@ const TOOLS_NAV: NavItem = {
   children: toolsNavChildren(),
 }
 
-const COACH_ATHLETE_SUBNAV: NavSubItem[] = [
-  { href: '/training', label: 'Training' },
-  { href: '/season', label: 'Season' },
+const STATS_SUBNAV: NavSubItem[] = [
   { href: '/progress', label: 'Trends' },
   { href: '/progress/fitness', label: 'Fitness' },
   { href: '/progress/predictions', label: 'Predictions' },
   { href: '/progress/results', label: 'Results' },
 ]
 
+const STATS_NAV: NavItem = {
+  href: '/progress',
+  label: 'Stats',
+  icon: LineChart,
+  subnavAlwaysVisible: true,
+  children: STATS_SUBNAV,
+}
+
 const COACH_ATHLETES_NAV: NavItem = {
   href: '/athletes',
   label: 'Athletes',
   icon: Users,
-  subnavAlwaysVisible: true,
-  children: COACH_ATHLETE_SUBNAV,
 }
 
 const COACH_LIBRARY_NAV: NavItem = {
@@ -184,6 +188,8 @@ export function getMainNav(isCoach: boolean): NavItem[] {
         icon: CalendarRange,
       },
       { href: '/inbox', label: 'Inbox', icon: MessageSquare },
+      { href: '/season', label: 'Season', icon: Flag },
+      STATS_NAV,
       COACH_ATHLETES_NAV,
       COACH_LIBRARY_NAV,
       TOOLS_NAV,
@@ -203,20 +209,24 @@ export function getMainNav(isCoach: boolean): NavItem[] {
     },
     { href: '/inbox', label: 'Inbox', icon: MessageSquare },
     { href: '/season', label: 'Season', icon: Flag },
-    {
-      href: '/progress',
-      label: 'Stats',
-      icon: LineChart,
-      subnavAlwaysVisible: true,
-      children: [
-        { href: '/progress', label: 'Trends' },
-        { href: '/progress/fitness', label: 'Fitness' },
-        { href: '/progress/predictions', label: 'Predictions' },
-        { href: '/progress/results', label: 'Results' },
-      ],
-    },
+    STATS_NAV,
     TOOLS_NAV,
   ]
+}
+
+/** Compact tab bar — keeps Season/Stats for coaches without crowding Library/Tools. */
+export function getMobileBottomNav(isCoach: boolean): NavItem[] {
+  if (isCoach) {
+    return [
+      HOME_NAV,
+      { href: '/training', label: 'Training', icon: CalendarRange },
+      { href: '/season', label: 'Season', icon: Flag },
+      STATS_NAV,
+      { href: '/inbox', label: 'Inbox', icon: MessageSquare },
+      COACH_ATHLETES_NAV,
+    ]
+  }
+  return getMainNav(false)
 }
 
 /**
@@ -246,6 +256,13 @@ export function getTopNav(isCoach: boolean): NavItem[] {
       HOME_NAV,
       { href: '/training', label: 'Training', icon: CalendarRange },
       { href: '/inbox', label: 'Inbox', icon: MessageSquare },
+      { href: '/season', label: 'Season', icon: Flag },
+      {
+        href: '/progress',
+        label: 'Analytics',
+        icon: LineChart,
+        children: STATS_SUBNAV,
+      },
       { href: '/athletes', label: 'Athletes', icon: Users },
       {
         href: '/workouts',
@@ -269,12 +286,7 @@ export function getTopNav(isCoach: boolean): NavItem[] {
       href: '/progress',
       label: 'Analytics',
       icon: LineChart,
-      children: [
-        { href: '/progress', label: 'Trends' },
-        { href: '/progress/fitness', label: 'Fitness' },
-        { href: '/progress/predictions', label: 'Predictions' },
-        { href: '/progress/results', label: 'Results' },
-      ],
+      children: STATS_SUBNAV,
     },
     TOOLS_TOP_NAV,
   ]

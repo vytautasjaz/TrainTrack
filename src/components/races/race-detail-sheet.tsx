@@ -29,6 +29,7 @@ import {
   RaceReportPanel,
   raceHasReportContent,
 } from '@/components/races/race-report-panel'
+import { RaceReportEditModal } from '@/components/races/race-report-edit-modal'
 import { ExpandShell } from '@/components/ui/expand-shell'
 import { RaceAskCoachSection } from '@/components/races/race-ask-coach-section'
 import { deleteRace } from '@/app/actions/workouts'
@@ -85,11 +86,13 @@ export function RaceDetailSheet({
 }: RaceDetailSheetProps) {
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
+  const [reportEditOpen, setReportEditOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [reportOpen, setReportOpen] = useState(false)
   const [pending, startTransition] = useTransition()
 
   const showReport = race ? raceHasReportContent(race) : false
+  const canEditReport = !isCoach
 
   useEffect(() => {
     if (!open || !race) return
@@ -215,34 +218,48 @@ export function RaceDetailSheet({
 
             {showReport ? (
               <div className="border-t-2 border-border">
-                <button
-                  type="button"
-                  onClick={() => setReportOpen((v) => !v)}
-                  aria-expanded={reportOpen}
-                  className="flex w-full items-start gap-3 bg-muted/45 px-4 py-3.5 text-left transition hover:bg-muted/60 sm:px-5"
-                >
-                  <FileText
-                    className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
-                    strokeWidth={1.75}
-                    aria-hidden
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-foreground">
-                      Race report
-                    </p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      My results and splits from the race.
-                    </p>
-                  </div>
-                  <ChevronDown
-                    className={cn(
-                      'mt-0.5 h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200',
-                      reportOpen && 'rotate-180',
-                    )}
-                    strokeWidth={1.75}
-                    aria-hidden
-                  />
-                </button>
+                <div className="flex w-full items-start gap-3 bg-muted/45 px-4 py-3.5 sm:px-5">
+                  <button
+                    type="button"
+                    onClick={() => setReportOpen((v) => !v)}
+                    aria-expanded={reportOpen}
+                    className="flex min-w-0 flex-1 items-start gap-3 text-left transition hover:opacity-90"
+                  >
+                    <FileText
+                      className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                      strokeWidth={1.75}
+                      aria-hidden
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-foreground">
+                        Race report
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        My results and splits from the race.
+                      </p>
+                    </div>
+                    <ChevronDown
+                      className={cn(
+                        'mt-0.5 h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200',
+                        reportOpen && 'rotate-180',
+                      )}
+                      strokeWidth={1.75}
+                      aria-hidden
+                    />
+                  </button>
+                  {canEditReport ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="shrink-0"
+                      onClick={() => setReportEditOpen(true)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Edit
+                    </Button>
+                  ) : null}
+                </div>
 
                 <ExpandShell open={reportOpen}>
                   <RaceReportPanel
@@ -272,6 +289,17 @@ export function RaceDetailSheet({
             >
               Delete
             </Button>
+            {canEditReport && !showReport ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setReportEditOpen(true)}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Add report
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="sm"
@@ -294,6 +322,17 @@ export function RaceDetailSheet({
           setEditOpen(false)
           onChanged?.()
           onOpenChange(false)
+        }}
+      />
+
+      <RaceReportEditModal
+        race={race}
+        open={reportEditOpen}
+        onOpenChange={setReportEditOpen}
+        allowStravaLink={canEditReport}
+        onSaved={() => {
+          setReportOpen(true)
+          onChanged?.()
         }}
       />
 

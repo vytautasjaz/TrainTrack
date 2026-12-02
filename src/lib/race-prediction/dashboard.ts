@@ -1,5 +1,6 @@
 import { WorkoutStatus, WorkoutType } from '@prisma/client'
 import { collectAthleteData } from '@/lib/coach-engine/collect'
+import type { CollectedSession } from '@/lib/coach-engine/types'
 import { prisma } from '@/lib/prisma'
 import { toDateKey } from '@/lib/dates'
 import { backfillRacePredictionHistory } from './backfill'
@@ -22,6 +23,57 @@ import {
   type VdotRaceEquivalent,
   type VdotTrainingPaces,
 } from './vdot-paces'
+
+/** Completed runs only — collect’s mixed session cap drops older runs. */
+async function loadCompletedRunSessions(
+  athleteId: string,
+  lookbackWeeks: number,
+  take = 120,
+): Promise<CollectedSession[]> {
+  const today = new Date()
+  const start = new Date(today)
+  start.setDate(start.getDate() - lookbackWeeks * 7)
+
+  const workouts = await prisma.workout.findMany({
+    where: {
+      athleteId,
+      type: WorkoutType.RUN,
+      status: WorkoutStatus.COMPLETED,
+      date: { gte: start, lte: today },
+    },
+    orderBy: { date: 'desc' },
+    take,
+    select: {
+      date: true,
+      type: true,
+      title: true,
+      status: true,
+      plannedDistance: true,
+      plannedDuration: true,
+      result: {
+        select: {
+          actualDistance: true,
+          actualDuration: true,
+          rpe: true,
+        },
+      },
+    },
+  })
+
+  return workouts.map((w) => ({
+    date: toDateKey(w.date),
+    type: w.type,
+    title: w.title,
+    status: w.status,
+    plannedDistanceKm: w.plannedDistance,
+    plannedDurationMin: w.plannedDuration,
+    actualDistanceKm: w.result?.actualDistance ?? null,
+    actualDurationMin: w.result?.actualDuration ?? null,
+    rpe: w.result?.rpe ?? null,
+    estimatedTss: null,
+    stravaStreamsCache: null,
+  }))
+}
 
 export type RacePredictionAnalyticsVm = {
   athleteId: string
@@ -55,7 +107,7 @@ async function loadQualityLapEfforts(
       date: { gte: start, lte: today },
     },
     orderBy: { date: 'desc' },
-    take: 40,
+    take: 100,
     select: {
       date: true,
       title: true,
@@ -80,15 +132,18 @@ async function loadQualityLapEfforts(
 export async function getRacePredictionAnalytics(
   athleteId: string,
 ): Promise<RacePredictionAnalyticsVm> {
-  const data = await collectAthleteData(athleteId, {
-    lookbackWeeks: 12,
-    maxSessions: 40,
-  })
+  const [data, runSessions] = await Promise.all([
+    collectAthleteData(athleteId, {
+      lookbackWeeks: 26,
+      maxSessions: 100,
+    }),
+    loadCompletedRunSessions(athleteId, 26, 120),
+  ])
 
   const qualityEfforts = await loadQualityLapEfforts(
     athleteId,
     data.paces.easy,
-    12,
+    26,
   )
 
   const profile = {
@@ -98,7 +153,7 @@ export async function getRacePredictionAnalytics(
   }
 
   const prediction = buildTrainingRacePrediction({
-    sessions: data.recentSessions,
+    sessions: runSessions,
     weekCompletedKm: data.weekSummaries.map((w) => w.completedDistanceKm),
     profile,
     qualityEfforts,
@@ -114,7 +169,7 @@ export async function getRacePredictionAnalytics(
 
   const history = await backfillRacePredictionHistory({
     athleteId,
-    sessions: data.recentSessions,
+    sessions: runSessions,
     weekCompletedKmByStart: data.weekSummaries.map((w) => ({
       weekStart: w.weekStart,
       km: w.completedDistanceKm,

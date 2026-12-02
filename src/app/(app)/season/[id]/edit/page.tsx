@@ -5,9 +5,7 @@ import { getSession, resolveAthleteId, isCoachView, athleteOwnedByCoachWhere } f
 import { Button } from '@/components/ui/button'
 import { BackButton } from '@/components/ui/back-button'
 import { PageHeader } from '@/components/ui/page-header'
-import { raceUsesLegs } from '@/lib/race-legs'
 import { setRaceIntent } from '@/app/actions/workouts'
-import { RaceStravaLinkPicker } from '@/components/races/race-strava-link-picker'
 import { RaceResultForm } from '@/components/races/race-result-form'
 import { EditRaceDetailsForm } from '@/components/races/edit-race-details-form'
 import { readPreparationBlocks } from '@/lib/race-preparation'
@@ -97,34 +95,10 @@ export default async function EditRacePage({
         <div>
           <h3 className="text-sm font-semibold">Race result &amp; Strava</h3>
           <p className="text-xs text-muted-foreground">
-            Update outcome, link activities, and log triathlon splits.
+            Update outcome, change the linked activity, edit metrics, or log
+            triathlon splits.
           </p>
         </div>
-        {!raceUsesLegs(race.type) ? (
-          <div className="rounded-[6px] border border-border/60 bg-muted/15 px-3 py-2.5">
-            <p className="mb-2 text-xs font-medium text-muted-foreground">
-              Strava activity
-            </p>
-            {session.hasAthlete ? (
-              <RaceStravaLinkPicker
-                raceId={race.id}
-                linkedUrl={race.stravaActivityUrl}
-                linkedName={race.stravaActivityName}
-              />
-            ) : race.stravaActivityUrl ? (
-              <a
-                href={race.stravaActivityUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs font-medium text-[#FC4C02] hover:underline"
-              >
-                {race.stravaActivityName || 'View on Strava'}
-              </a>
-            ) : (
-              <p className="text-xs text-muted-foreground">Not linked</p>
-            )}
-          </div>
-        ) : null}
 
         <RaceResultForm
           raceId={race.id}
@@ -137,6 +111,12 @@ export default async function EditRacePage({
           resultNotes={race.resultNotes}
           legs={race.legs}
           allowStravaLink={session.hasAthlete}
+          stravaActivityUrl={race.stravaActivityUrl}
+          stravaActivityName={race.stravaActivityName}
+          actualDistanceKm={race.actualDistanceKm}
+          actualDurationMin={race.actualDurationMin}
+          averageHeartrate={race.averageHeartrate}
+          elevationGainM={race.elevationGainM}
         />
 
         <div className="border-t border-border/60 pt-4">

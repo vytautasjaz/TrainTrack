@@ -28,16 +28,20 @@ function PredictionRangeBar({
   lowMinutes,
   highMinutes,
   predictedMinutes,
+  distanceKm,
 }: {
   lowMinutes: number
   highMinutes: number
   predictedMinutes: number
+  distanceKm: number
 }) {
   const span = Math.max(0.01, highMinutes - lowMinutes)
   const pct = Math.min(
     100,
     Math.max(0, ((predictedMinutes - lowMinutes) / span) * 100),
   )
+  const lowPace = lowMinutes / distanceKm
+  const highPace = highMinutes / distanceKm
 
   return (
     <div className="mt-3">
@@ -49,9 +53,14 @@ function PredictionRangeBar({
         role="img"
         aria-label={`Prediction range ${formatRaceTime(lowMinutes)} to ${formatRaceTime(highMinutes)}, realistic ${formatRaceTime(predictedMinutes)}`}
       >
-        <span className="text-[11px] font-semibold tabular-nums text-[var(--tt-ink)]">
-          {formatRaceTime(lowMinutes)}
-        </span>
+        <div className="min-w-0 text-left">
+          <p className="text-[11px] font-semibold tabular-nums text-[var(--tt-ink)]">
+            {formatRaceTime(lowMinutes)}
+          </p>
+          <p className="mt-0.5 text-[10px] tabular-nums text-[var(--tt-ink-soft)]">
+            @ {formatPaceDisplay(lowPace)}
+          </p>
+        </div>
         <div className="relative h-1.5 min-w-[3.5rem] rounded-[var(--radius-xs)] bg-[var(--color-accent-light)]">
           <div
             className="absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--color-accent)] shadow-[0_0_0_2px_white]"
@@ -59,9 +68,14 @@ function PredictionRangeBar({
             title={`Realistic ${formatRaceTime(predictedMinutes)}`}
           />
         </div>
-        <span className="text-[11px] font-semibold tabular-nums text-[var(--tt-ink)]">
-          {formatRaceTime(highMinutes)}
-        </span>
+        <div className="min-w-0 text-right">
+          <p className="text-[11px] font-semibold tabular-nums text-[var(--tt-ink)]">
+            {formatRaceTime(highMinutes)}
+          </p>
+          <p className="mt-0.5 text-[10px] tabular-nums text-[var(--tt-ink-soft)]">
+            @ {formatPaceDisplay(highPace)}
+          </p>
+        </div>
       </div>
       <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-[var(--tt-ink-soft)]">
         <span>Optimistic</span>
@@ -272,6 +286,7 @@ export function RacePredictionsAnalytics({
                 lowMinutes={row.lowMinutes}
                 highMinutes={row.highMinutes}
                 predictedMinutes={row.predictedMinutes}
+                distanceKm={row.distanceKm}
               />
             </div>
           ))}

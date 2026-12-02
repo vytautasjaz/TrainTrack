@@ -82,7 +82,7 @@ export function predictionToDistanceMinutes(
 
 export async function listRacePredictionSnapshots(
   athleteId: string,
-  limit = 26,
+  limit = 52,
 ): Promise<StoredRacePredictionSnapshot[]> {
   if (
     !athleteId ||
@@ -95,7 +95,7 @@ export async function listRacePredictionSnapshots(
   const rows = await prisma.athleteRacePredictionSnapshot.findMany({
     where: { athleteId },
     orderBy: { asOf: 'desc' },
-    take: Math.min(52, Math.max(1, limit)),
+    take: Math.min(104, Math.max(1, limit)),
   })
   return rows.map(rowToStored)
 }

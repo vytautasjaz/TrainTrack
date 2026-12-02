@@ -1,6 +1,13 @@
 import type { CollectedSession } from '@/lib/coach-engine/types'
 import { riegelPredictMinutes } from '@/lib/calculators/race-predictor'
 import {
+  capacitySpreadPct,
+  clampCapacityVdot,
+  mixVdotForDistance,
+  type CapacityKey,
+  type CapacityVdots,
+} from './capacity-vdot'
+import {
   speedBlockToFiveKSeed,
   thresholdBlockToTenKSeed,
   type QualityLapEffort,
@@ -24,6 +31,8 @@ export type TrainingEffortSeed = {
   durationMin: number
   paceMinPerKm: number
   kind: 'best_effort' | 'quality_laps' | 'aerobic_floor' | 'profile_pace'
+  /** Speed / threshold / endurance bucket for distance-specific mixing. */
+  capacity: CapacityKey
   /** How strongly we trust this seed for current race fitness. */
   weight: number
 }
@@ -48,9 +57,18 @@ export type TrainingRacePrediction = {
   primarySeed: TrainingEffortSeed
   supportingSeeds: TrainingEffortSeed[]
   predictions: RacePredictionRow[]
+  /** Per-capacity VDOTs after clamp (null = no signal; fell back in mix). */
+  capacityVdots: CapacityVdots
   /** Marathon slowed vs pure VDOT when long-run/volume readiness is thin. */
   marathonAdjustmentPct: number
   assumptions: string[]
+}
+
+/** Map a continuous effort to speed / threshold / endurance by distance shape. */
+export function capacityForContinuousEffort(distanceKm: number): CapacityKey {
+  if (distanceKm < 8) return 'speed'
+  if (distanceKm < 16) return 'threshold'
+  return 'endurance'
 }
 
 /** Profile T must sit in a realistic band vs easy (~7–20% faster). */
@@ -158,6 +176,7 @@ export function extractTrainingEffortSeeds(
         durationMin: five.durationMin,
         paceMinPerKm: five.durationMin / five.distanceKm,
         kind: 'quality_laps',
+        capacity: 'speed',
         weight: 0.75 * recent,
       })
     } else {
@@ -169,6 +188,7 @@ export function extractTrainingEffortSeeds(
         durationMin: ten.durationMin,
         paceMinPerKm: ten.durationMin / ten.distanceKm,
         kind: 'quality_laps',
+        capacity: 'threshold',
         weight: 1.0 * recent,
       })
     }
@@ -193,6 +213,7 @@ export function extractTrainingEffortSeeds(
       seeds.push({
         ...r,
         kind: 'best_effort',
+        capacity: capacityForContinuousEffort(r.distanceKm),
         weight: 1.0 * recent * distanceFactor,
       })
     }
@@ -220,6 +241,7 @@ export function extractTrainingEffortSeeds(
     seeds.push({
       ...fastest,
       kind: 'best_effort',
+      capacity: capacityForContinuousEffort(fastest.distanceKm),
       weight: 0.95 * recencyWeight(fastest.date),
     })
   }
@@ -233,6 +255,7 @@ export function extractTrainingEffortSeeds(
       seeds.push({
         ...floor,
         kind: 'aerobic_floor',
+        capacity: 'endurance',
         weight: 0.55 * recencyWeight(floor.date),
       })
     }
@@ -273,6 +296,7 @@ export function extractTrainingEffortSeeds(
         durationMin: 60,
         paceMinPerKm: thr,
         kind: 'profile_pace',
+        capacity: 'threshold',
         weight: hasStrong ? 0.35 : 0.55,
       })
     }
@@ -330,6 +354,54 @@ export function estimateVdotFromTrainingSeeds(
     primary: primary.seed,
     supporting: top.slice(1).map((t) => t.seed),
   }
+}
+
+/**
+ * Weighted VDOT per capacity bucket, clamped near the global blended score.
+ * Soft-fills missing speed/endurance so 5K vs marathon can still diverge a little.
+ */
+export function estimateCapacityVdots(
+  seeds: TrainingEffortSeed[],
+  globalVdot: number,
+  opts?: { marathonReadinessPenaltyPct?: number },
+): CapacityVdots {
+  const out: CapacityVdots = {
+    speed: null,
+    threshold: null,
+    endurance: null,
+  }
+
+  for (const key of Object.keys(out) as CapacityKey[]) {
+    const pool = seeds.filter((s) => s.capacity === key)
+    if (pool.length === 0) continue
+    let num = 0
+    let den = 0
+    for (const s of pool) {
+      let v = seedToVdot(s)
+      if (v == null) continue
+      if (s.kind === 'aerobic_floor') v = Math.round(v * 0.9 * 10) / 10
+      num += v * s.weight
+      den += s.weight
+    }
+    if (den <= 0) continue
+    out[key] = clampCapacityVdot(num / den, globalVdot)
+  }
+
+  // No short speed work logged → slight 5K haircut vs threshold-heavy fitness.
+  if (out.speed == null) {
+    out.speed = clampCapacityVdot(globalVdot * 0.985, globalVdot)
+  }
+
+  // Thin long-run readiness → lower endurance VDOT (half/marathon pull down).
+  if (out.endurance == null) {
+    const pen = opts?.marathonReadinessPenaltyPct ?? 0
+    out.endurance = clampCapacityVdot(
+      globalVdot * (1 - Math.min(0.05, pen / 200)),
+      globalVdot,
+    )
+  }
+
+  return out
 }
 
 export function marathonReadinessPenaltyPct(args: {
@@ -436,11 +508,16 @@ export function buildTrainingRacePrediction(args: {
       .filter((v): v is number => v != null),
   ]
   const seedSpread = vdotSpreadPct(blendedVdots)
+  const capacities = estimateCapacityVdots(seeds, estimated.vdot, {
+    marathonReadinessPenaltyPct: marathonAdj,
+  })
+  const capSpread = capacitySpreadPct(capacities)
 
   const predictions: RacePredictionRow[] = []
   for (const key of Object.keys(RACE_DISTANCES_KM) as RaceDistanceKey[]) {
     const distanceKm = RACE_DISTANCES_KM[key]
-    let minutes = predictTimeMinutesForDistance(estimated.vdot, distanceKm)
+    const distanceVdot = mixVdotForDistance(key, capacities, estimated.vdot)
+    let minutes = predictTimeMinutesForDistance(distanceVdot, distanceKm)
     if (minutes == null) {
       minutes = riegelPredictMinutes(
         estimated.primary.durationMin,
@@ -455,7 +532,7 @@ export function buildTrainingRacePrediction(args: {
     const band = predictionRangePct({
       confidence,
       distanceKey: key,
-      seedVdotSpreadPct: seedSpread,
+      seedVdotSpreadPct: Math.max(seedSpread, capSpread),
     })
     const { lowMinutes, highMinutes } = applyPredictionRange(minutes, band)
     predictions.push({
@@ -478,12 +555,16 @@ export function buildTrainingRacePrediction(args: {
     primarySeed: estimated.primary,
     supportingSeeds: estimated.supporting,
     predictions,
+    capacityVdots: capacities,
     marathonAdjustmentPct: marathonAdj,
     assumptions: [
       'Flat course, cool weather, fresh legs — not a guarantee.',
       'The bold time is the realistic prediction; the range is optimistic → conservative for race day.',
       'Built from measured performance (pace and hard laps), not workout titles or typed race results.',
       'When Strava laps exist, only segments clearly faster than easy pace count as quality work.',
+      capSpread >= 0.5
+        ? '5K leans on speed work, 10K on threshold, half/marathon on longer endurance — times diverge when those capacities disagree.'
+        : 'Distances still sit close together until speed, threshold, and long efforts pull apart.',
       marathonAdj > 0
         ? `Marathon eased +${marathonAdj.toFixed(1)}% because recent long-run/volume readiness is still building.`
         : 'Long-run and weekly volume look sufficient for the marathon projection.',

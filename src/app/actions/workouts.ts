@@ -1889,6 +1889,20 @@ export async function logRaceOutcome(formData: FormData) {
       ? null
       : parseOptionalString(formData.get('resultNotes'))
 
+  const hasManualMetrics = formData.has('actualDistanceKm')
+  const actualDistanceKm = hasManualMetrics
+    ? (parseOptionalFloat(formData.get('actualDistanceKm')) ?? null)
+    : undefined
+  const actualDurationMin = hasManualMetrics
+    ? (parseOptionalFloat(formData.get('actualDurationMin')) ?? null)
+    : undefined
+  const averageHeartrate = hasManualMetrics
+    ? (parseOptionalFloat(formData.get('averageHeartrate')) ?? null)
+    : undefined
+  const elevationGainM = hasManualMetrics
+    ? (parseOptionalFloat(formData.get('elevationGainM')) ?? null)
+    : undefined
+
   const isLoggedResult =
     outcomeRaw === RaceOutcome.FINISHED ||
     outcomeRaw === RaceOutcome.DID_NOT_START ||
@@ -1903,6 +1917,14 @@ export async function logRaceOutcome(formData: FormData) {
       resultPlaceGender,
       resultPlaceAg,
       resultNotes,
+      ...(hasManualMetrics
+        ? {
+            actualDistanceKm,
+            actualDurationMin,
+            averageHeartrate,
+            elevationGainM,
+          }
+        : {}),
       resultLoggedAt: new Date(),
       resultDismissedAt:
         isLoggedResult && session.hasAthlete ? null : undefined,

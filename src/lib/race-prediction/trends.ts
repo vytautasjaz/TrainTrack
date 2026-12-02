@@ -61,6 +61,61 @@ const SERIES: {
   },
 ]
 
+export type RacePredictionTrendWindow = '4w' | '8w' | '12w' | '26w' | 'all'
+
+export const RACE_PRED_TREND_WINDOWS: {
+  id: RacePredictionTrendWindow
+  label: string
+  /** Lookback in days; null = all history. */
+  days: number | null
+}[] = [
+  { id: '4w', label: '4 weeks', days: 28 },
+  { id: '8w', label: '8 weeks', days: 56 },
+  { id: '12w', label: '12 weeks', days: 84 },
+  { id: '26w', label: '6 months', days: 182 },
+  { id: 'all', label: 'All', days: null },
+]
+
+/** Keep points within the last `days` (inclusive of live). Recomputes delta. */
+export function sliceTrendSeriesByDays(
+  series: RacePredictionTrendSeriesVm,
+  days: number | null,
+  now = new Date(),
+): RacePredictionTrendSeriesVm {
+  if (days == null) return series
+  const cutoff = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  ) - days * 24 * 60 * 60 * 1000
+
+  const points = series.points.filter((p) => {
+    const t = new Date(p.asOf).getTime()
+    return Number.isFinite(t) && t >= cutoff
+  })
+
+  if (points.length < 2) {
+    return { ...series, points, delta: null }
+  }
+  const first = points[0]!.value
+  const last = points[points.length - 1]!.value
+  return {
+    ...series,
+    points,
+    delta: Math.round((last - first) * 10) / 10,
+  }
+}
+
+export function sliceAllTrendSeriesByDays(
+  trends: RacePredictionTrendSeriesVm[],
+  days: number | null,
+  now = new Date(),
+): RacePredictionTrendSeriesVm[] {
+  return trends
+    .map((s) => sliceTrendSeriesByDays(s, days, now))
+    .filter((s) => s.points.length >= 2)
+}
+
 /**
  * Build 5K–marathon trend series from stored snapshots + current live prediction.
  * Needs ≥2 points to chart.

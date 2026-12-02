@@ -144,6 +144,77 @@ export function RaceStravaLinkPicker({
 
   if (connected === false || connected === null) return null
 
+  const pickerDialog = (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent
+        className="z-[110] max-h-[min(85vh,32rem)] max-w-md gap-4 overflow-hidden p-0"
+        overlayClassName="z-[110]"
+      >
+        <DialogHeader className="space-y-1 border-b border-border/50 px-5 py-4 pr-12">
+          <DialogTitle>
+            {linkedUrl ? 'Change Strava activity' : 'Link Strava activity'}
+          </DialogTitle>
+          <DialogDescription>
+            Choose a same-day activity. Linking replaces distance, time, and
+            heart-rate from that activity.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 pb-5">
+          {loading ? (
+            <Caption>Loading activities…</Caption>
+          ) : loadError ? (
+            <p className="text-sm text-destructive">{loadError}</p>
+          ) : items.length === 0 ? (
+            <Caption>No matching Strava activities found for this day.</Caption>
+          ) : (
+            items.map((item) => {
+              const reclaimable = Boolean(item.reclaimableFromSelfLogged)
+              const blockedElsewhere =
+                item.linked && !item.linkedToThisTarget && !reclaimable
+              const disabled = item.commute || blockedElsewhere || pending
+              const meta = [
+                item.startTimeLocal,
+                item.distanceKm != null ? formatDistance(item.distanceKm) : null,
+                formatDuration(item.durationMin),
+                item.commute ? 'Commute' : null,
+                reclaimable ? 'On self-logged · move to race' : null,
+                blockedElsewhere ? 'Already linked' : null,
+                item.linkedToThisTarget ? 'Current link' : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={disabled || attachingId === item.id}
+                  onClick={() => handleAttach(item.id, reclaimable)}
+                  className={cn(
+                    'flex w-full flex-col gap-0.5 rounded-[6px] border border-border/60 px-3 py-2.5 text-left transition',
+                    disabled
+                      ? 'cursor-not-allowed opacity-50'
+                      : 'hover:border-[#FC4C02]/40 hover:bg-[#FC4C02]/5',
+                  )}
+                >
+                  <span className="text-sm font-semibold text-foreground">
+                    {item.name}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {item.type}
+                    {meta ? ` · ${meta}` : ''}
+                    {attachingId === item.id ? ' · Linking…' : ''}
+                  </span>
+                </button>
+              )
+            })
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+
   if (linkedUrl) {
     return (
       <>
@@ -173,6 +244,21 @@ export function RaceStravaLinkPicker({
             variant="ghost"
             size="sm"
             className={cn(
+              'text-[#FC4C02] hover:text-[#FC4C02]',
+              iconOnly ? 'h-7 w-7 p-0' : 'h-7 gap-1 px-2',
+            )}
+            onClick={() => setOpen(true)}
+            aria-label="Change Strava activity"
+            title="Change"
+          >
+            <Link2 className="h-3 w-3" />
+            {iconOnly ? null : 'Change'}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={cn(
               'text-muted-foreground',
               iconOnly ? 'h-7 w-7 p-0' : 'h-7 gap-1 px-2',
             )}
@@ -184,16 +270,30 @@ export function RaceStravaLinkPicker({
             {iconOnly ? null : 'Detach'}
           </Button>
         </div>
+        {pickerDialog}
         <ConfirmDialog
           open={detachOpen}
           onOpenChange={setDetachOpen}
           title="Detach Strava activity?"
-          description="Removes the Strava link from this race segment. Split time is kept."
+          description="Removes the Strava link and activity metrics from this race. Finish time and places are kept."
           confirmLabel="Detach"
           cancelLabel="Cancel"
           tone="default"
           pending={pending}
           onConfirm={handleDetach}
+        />
+        <ConfirmDialog
+          open={Boolean(reclaimTarget)}
+          onOpenChange={(next) => {
+            if (!next) setReclaimTarget(null)
+          }}
+          title="Move Strava link to this race?"
+          description="Removes the duplicate self-logged workout and attaches that Strava activity to this race instead."
+          confirmLabel="Move to race"
+          cancelLabel="Cancel"
+          tone="default"
+          pending={pending}
+          onConfirm={confirmReclaimAttach}
         />
       </>
     )
@@ -217,69 +317,7 @@ export function RaceStravaLinkPicker({
         {iconOnly ? null : 'Link Strava'}
       </Button>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent
-          className="z-[110] max-h-[min(85vh,32rem)] max-w-md gap-4 overflow-hidden p-0"
-          overlayClassName="z-[110]"
-        >
-          <DialogHeader className="space-y-1 border-b border-border/50 px-5 py-4 pr-12">
-            <DialogTitle>Link Strava activity</DialogTitle>
-            <DialogDescription>
-              Choose a same-day activity. Commute activities are disabled.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 pb-5">
-            {loading ? (
-              <Caption>Loading activities…</Caption>
-            ) : loadError ? (
-              <p className="text-sm text-destructive">{loadError}</p>
-            ) : items.length === 0 ? (
-              <Caption>No matching Strava activities found for this day.</Caption>
-            ) : (
-              items.map((item) => {
-                const reclaimable = Boolean(item.reclaimableFromSelfLogged)
-                const blockedElsewhere =
-                  item.linked && !item.linkedToThisTarget && !reclaimable
-                const disabled = item.commute || blockedElsewhere || pending
-                const meta = [
-                  item.startTimeLocal,
-                  item.distanceKm != null ? formatDistance(item.distanceKm) : null,
-                  formatDuration(item.durationMin),
-                  item.commute ? 'Commute' : null,
-                  reclaimable ? 'On self-logged · move to race' : null,
-                  blockedElsewhere ? 'Already linked' : null,
-                  item.linkedToThisTarget ? 'Current link' : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    disabled={disabled || attachingId === item.id}
-                    onClick={() => handleAttach(item.id, reclaimable)}
-                    className={cn(
-                      'flex w-full flex-col gap-0.5 rounded-[6px] border border-border/60 px-3 py-2.5 text-left transition',
-                      disabled
-                        ? 'cursor-not-allowed opacity-50'
-                        : 'hover:border-[#FC4C02]/40 hover:bg-[#FC4C02]/5',
-                    )}
-                  >
-                    <span className="text-sm font-semibold text-foreground">{item.name}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {item.type}
-                      {meta ? ` · ${meta}` : ''}
-                      {attachingId === item.id ? ' · Linking…' : ''}
-                    </span>
-                  </button>
-                )
-              })
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {pickerDialog}
 
       <ConfirmDialog
         open={Boolean(reclaimTarget)}

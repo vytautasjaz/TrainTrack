@@ -20,6 +20,7 @@ import type { AppViewMode } from '@/lib/session'
 import {
   CONNECT_COACH_NAV,
   getMainNav,
+  getMobileBottomNav,
   isNavActive,
   SETTINGS_ENTRY_HREF,
   SETTINGS_SUBNAV,
@@ -440,7 +441,7 @@ export function AppMobileBottomNav({
   const inboxBadge = useInboxNavBadge(dashboardNotificationCount, viewMode)
   return (
     <MobileBottomNav
-      items={getMainNav(isCoach)}
+      items={getMobileBottomNav(isCoach)}
       pathname={pathname}
       query={searchParams.toString()}
       dashboardNotificationCount={inboxBadge}

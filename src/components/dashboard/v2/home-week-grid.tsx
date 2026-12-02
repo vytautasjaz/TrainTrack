@@ -62,6 +62,7 @@ export function HomeWeekGrid({
             days={days}
             listOnly={Boolean(weekLabel)}
             weatherLocationName={weatherLocationName}
+            onNoteChange={onNoteChange}
           />
         </div>
       ) : null}

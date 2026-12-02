@@ -86,8 +86,9 @@ export async function collectAthleteData(
   athleteId: string,
   opts?: { lookbackWeeks?: number; maxSessions?: number },
 ): Promise<CollectedAthleteData> {
-  const lookbackWeeks = Math.min(12, Math.max(4, opts?.lookbackWeeks ?? 10))
-  const maxSessions = Math.min(40, Math.max(10, opts?.maxSessions ?? 24))
+  // Caps allow race-prediction history (26w) without bloating default coach calls.
+  const lookbackWeeks = Math.min(26, Math.max(4, opts?.lookbackWeeks ?? 10))
+  const maxSessions = Math.min(120, Math.max(10, opts?.maxSessions ?? 24))
   const today = todayDateOnly()
   const rangeStart = subWeeks(today, lookbackWeeks)
 

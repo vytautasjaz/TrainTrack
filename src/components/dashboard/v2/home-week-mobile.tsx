@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import Link from 'next/link'
 import { format } from 'date-fns'
 import { Check } from 'lucide-react'
+import { DayMetaBlock } from '@/components/plan/day-meta-lines'
 import { SameDayWorkoutStack } from '@/components/plan/same-day-workout-stack'
 import { useDayDropTarget } from '@/components/plan/use-day-drop-target'
 import { WorkoutModalTrigger } from '@/components/plan/workout-modal-trigger'
@@ -20,6 +21,10 @@ import {
   useSwimDistanceUnit,
   useUnitSystem,
 } from '@/components/units/units-context'
+import {
+  dayNoteHasVisibleContent,
+  type DayNoteData,
+} from '@/lib/day-notes'
 import { formatDateOnly, todayDateOnly, toDateKey } from '@/lib/dates'
 import type { PlanDay } from '@/lib/plan-week'
 import type { PlanWorkoutDetail } from '@/lib/plan-workout'
@@ -43,21 +48,31 @@ function dayHasWeatherData(weather?: WeatherDaySummary | null) {
   )
 }
 
+function dayHasMeta(day: PlanDay) {
+  return (
+    (day.seasonEvents?.length ?? 0) > 0 ||
+    (day.dayNote != null && dayNoteHasVisibleContent(day.dayNote))
+  )
+}
+
 /** Today — full v2 workout cards (same chrome as desktop day cards). */
 function TodayCards({
   day,
   weatherLocationName = null,
+  onNoteChange,
 }: {
   day: PlanDay
   weatherLocationName?: string | null
+  onNoteChange?: (dateKey: string, note: DayNoteData | null) => void
 }) {
   const sessions = day.workouts.filter((w) => !w.isRescheduleGhost)
   const hasWeather = dayHasWeatherData(day.weather)
+  const hasMeta = dayHasMeta(day)
   const { dropHighlightClass, dropProps } = useDayDropTarget({
     dateKey: day.dateKey,
   })
 
-  if (sessions.length === 0) return null
+  if (sessions.length === 0 && !hasMeta && !hasWeather) return null
 
   return (
     <div
@@ -75,32 +90,42 @@ function TodayCards({
         </WeatherDayHoursTrigger>
       ) : null}
 
-      <SameDayWorkoutStack
+      {sessions.length > 0 ? (
+        <SameDayWorkoutStack
+          dateKey={day.dateKey}
+          workouts={sessions}
+          enabled
+          className="flex flex-col gap-2"
+          renderItem={(workout, meta) =>
+            isRestLike(workout) ? (
+              <HomeWeekRestCard
+                note={
+                  workout.coachNotes?.trim() ||
+                  workout.description?.trim() ||
+                  workout.title ||
+                  'Recovery, mobility and good sleep.'
+                }
+                density="list"
+                isToday
+              />
+            ) : (
+              <HomeWeekSessionCard
+                workout={workout}
+                stackDragging={meta.isDragging}
+                density="list"
+                isToday
+              />
+            )
+          }
+        />
+      ) : null}
+
+      <DayMetaBlock
         dateKey={day.dateKey}
-        workouts={sessions}
-        enabled
-        className="flex flex-col gap-2"
-        renderItem={(workout, meta) =>
-          isRestLike(workout) ? (
-            <HomeWeekRestCard
-              note={
-                workout.coachNotes?.trim() ||
-                workout.description?.trim() ||
-                workout.title ||
-                'Recovery, mobility and good sleep.'
-              }
-              density="list"
-              isToday
-            />
-          ) : (
-            <HomeWeekSessionCard
-              workout={workout}
-              stackDragging={meta.isDragging}
-              density="list"
-              isToday
-            />
-          )
-        }
+        events={day.seasonEvents}
+        note={day.dayNote}
+        className="mt-0 px-0 pt-0"
+        onNoteChange={onNoteChange}
       />
     </div>
   )
@@ -176,9 +201,11 @@ function UpcomingRowTitle({
 function UpcomingList({
   days,
   weatherLocationName = null,
+  onNoteChange,
 }: {
   days: PlanDay[]
   weatherLocationName?: string | null
+  onNoteChange?: (dateKey: string, note: DayNoteData | null) => void
 }) {
   return (
     <div className="overflow-hidden divide-y divide-[var(--tt-v2-light-panel-line)] border-y border-[var(--tt-v2-light-panel-line)]">
@@ -190,12 +217,15 @@ function UpcomingList({
           (w) => !w.isRescheduleGhost && isRestLike(w),
         )
         const weather = dayHasWeatherData(day.weather) ? day.weather : null
+        const hasMeta = dayHasMeta(day)
 
         if (sessions.length === 0) {
           const rest = restSessions[0]
           const label = rest
             ? rest.title?.trim() || 'Rest day'
-            : 'Nothing planned'
+            : hasMeta
+              ? null
+              : 'Nothing planned'
           return (
             <div
               key={day.dateKey}
@@ -205,9 +235,20 @@ function UpcomingList({
                 <ListDayRail date={day.date} />
               </div>
               <div className="my-3 w-px shrink-0 self-stretch bg-[var(--tt-v2-light-panel-line)]" />
-              <p className="min-w-0 flex-1 self-center truncate py-3 text-[13px] font-medium text-[var(--tt-v2-light-ink-soft)]">
-                {label}
-              </p>
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 py-3">
+                {label ? (
+                  <p className="min-w-0 truncate text-[13px] font-medium text-[var(--tt-v2-light-ink-soft)]">
+                    {label}
+                  </p>
+                ) : null}
+                <DayMetaBlock
+                  dateKey={day.dateKey}
+                  events={day.seasonEvents}
+                  note={day.dayNote}
+                  className="mt-0 px-0 pt-0"
+                  onNoteChange={onNoteChange}
+                />
+              </div>
               {weather ? (
                 <div className="flex shrink-0 items-start pt-3">
                   <WeatherDayHoursTrigger
@@ -238,7 +279,7 @@ function UpcomingList({
                 const completed = isWorkoutCardCompleted(workout.status)
                 const skipped = isWorkoutCardSkipped(workout.status)
                 const isFirst = index === 0
-                const isLast = index === sessions.length - 1
+                const isLast = index === sessions.length - 1 && !hasMeta
 
                 return (
                   <WorkoutModalTrigger
@@ -280,6 +321,17 @@ function UpcomingList({
                   </WorkoutModalTrigger>
                 )
               })}
+              {hasMeta ? (
+                <div className={cn(sessions.length > 0 ? 'pb-3' : 'py-3')}>
+                  <DayMetaBlock
+                    dateKey={day.dateKey}
+                    events={day.seasonEvents}
+                    note={day.dayNote}
+                    className="mt-0 px-0 pt-0"
+                    onNoteChange={onNoteChange}
+                  />
+                </div>
+              ) : null}
             </div>
 
             {weather ? (
@@ -303,11 +355,13 @@ export function HomeWeekMobile({
   days,
   listOnly = false,
   weatherLocationName = null,
+  onNoteChange,
 }: {
   days: PlanDay[]
   /** Extra / non-current weeks: skip Today and list every day. */
   listOnly?: boolean
   weatherLocationName?: string | null
+  onNoteChange?: (dateKey: string, note: DayNoteData | null) => void
 }) {
   const todayKey = toDateKey(todayDateOnly())
   const includesToday = !listOnly && days.some((day) => day.isToday)
@@ -338,17 +392,23 @@ export function HomeWeekMobile({
   const todaySessions = todayDay
     ? todayDay.workouts.filter((w) => !w.isRescheduleGhost)
     : []
+  const todayHasContent =
+    todayDay != null &&
+    (todaySessions.length > 0 ||
+      dayHasMeta(todayDay) ||
+      dayHasWeatherData(todayDay.weather))
 
   return (
     <div className="tt-space-section flex flex-col px-3">
       {includesToday ? (
         <section className="tt-space-tight flex flex-col">
           <SectionTitle className="!font-semibold">Today</SectionTitle>
-          {todayDay && todaySessions.length > 0 ? (
+          {todayDay && todayHasContent ? (
             <div className="tt-space-after-title">
               <TodayCards
                 day={todayDay}
                 weatherLocationName={weatherLocationName}
+                onNoteChange={onNoteChange}
               />
             </div>
           ) : (
@@ -382,6 +442,7 @@ export function HomeWeekMobile({
             <UpcomingList
               days={upcomingDays}
               weatherLocationName={weatherLocationName}
+              onNoteChange={onNoteChange}
             />
           </div>
         )}

@@ -109,6 +109,42 @@ describe('from-training race prediction', () => {
     assert.ok(mara!.predictedMinutes > five!.predictedMinutes * 7)
   })
 
+  it('lets speed vs endurance pull 5K and marathon apart', () => {
+    const pred = buildTrainingRacePrediction({
+      sessions,
+      weekCompletedKm: [20, 22, 18, 24],
+      profile: { easyPaceMinPerKm: 6.0 },
+      qualityEfforts: [
+        {
+          date: '2026-11-10',
+          title: 'Reps',
+          distanceKm: 5,
+          durationMin: 17.5,
+          paceMinPerKm: 3.5,
+          block: 'speed',
+        },
+        {
+          date: '2026-11-08',
+          title: 'Tempo',
+          distanceKm: 8,
+          durationMin: 36,
+          paceMinPerKm: 4.5,
+          block: 'threshold',
+        },
+      ],
+    })
+    assert.ok(pred)
+    const five = pred!.predictions.find((p) => p.key === 'fiveK')!
+    const mara = pred!.predictions.find((p) => p.key === 'marathon')!
+    const pureFive = predictTimeMinutesForDistance(pred!.vdot, 5)!
+    const pureMara = predictTimeMinutesForDistance(pred!.vdot, 42.195)!
+    // 5K should be at least as fast as pure global VDOT; marathon not faster than pure.
+    assert.ok(five.predictedMinutes <= pureFive + 0.05)
+    assert.ok(mara.predictedMinutes >= pureMara - 0.05)
+    assert.ok(pred!.capacityVdots.speed != null)
+    assert.ok(pred!.capacityVdots.endurance != null)
+  })
+
   it('penalizes thin marathon readiness', () => {
     assert.ok(
       marathonReadinessPenaltyPct({ longestRunKm: 14, avgWeeklyKm: 20 }) >

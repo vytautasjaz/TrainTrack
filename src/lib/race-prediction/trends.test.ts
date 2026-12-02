@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { buildRacePredictionTrendSeries } from './trends'
+import {
+  buildRacePredictionTrendSeries,
+  sliceTrendSeriesByDays,
+} from './trends'
 import type { StoredRacePredictionSnapshot } from './store'
 import type { TrainingRacePrediction } from './from-training'
 
@@ -36,6 +39,26 @@ describe('race prediction trends', () => {
     const five = series.find((s) => s.id === 'fiveK')!
     assert.equal(five.points.length, 3)
     assert.equal(five.delta, -1)
+  })
+
+  it('slices series to a recent day window and recomputes delta', () => {
+    const history = [
+      snap('2026-09-01T12:00:00.000Z', 21),
+      snap('2026-10-05T12:00:00.000Z', 20),
+      snap('2026-10-12T12:00:00.000Z', 19.5),
+      snap('2026-10-19T12:00:00.000Z', 19),
+    ]
+    const series = buildRacePredictionTrendSeries(history, null).find(
+      (s) => s.id === 'fiveK',
+    )!
+    const sliced = sliceTrendSeriesByDays(
+      series,
+      28,
+      new Date('2026-10-20T12:00:00.000Z'),
+    )
+    assert.ok(sliced.points.length >= 2)
+    assert.ok(sliced.points.length < series.points.length)
+    assert.equal(sliced.delta, -1)
   })
 
   it('appends live point when it differs from last snapshot', () => {

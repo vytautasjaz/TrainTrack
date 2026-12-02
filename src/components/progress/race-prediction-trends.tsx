@@ -12,7 +12,12 @@ import {
   YAxis,
 } from 'recharts'
 import { formatRaceTime } from '@/lib/calculators/race-time'
-import type { RacePredictionTrendSeriesVm } from '@/lib/race-prediction/trends'
+import {
+  RACE_PRED_TREND_WINDOWS,
+  sliceAllTrendSeriesByDays,
+  type RacePredictionTrendSeriesVm,
+  type RacePredictionTrendWindow,
+} from '@/lib/race-prediction/trends'
 import { cn } from '@/lib/utils'
 
 type ChartRow = {
@@ -371,19 +376,82 @@ function ExpandedTrendView({
   )
 }
 
+function historySpanDays(trends: RacePredictionTrendSeriesVm[]): number {
+  const pts = trends[0]?.points
+  if (!pts || pts.length < 2) return 0
+  const first = new Date(pts[0]!.asOf).getTime()
+  const last = new Date(pts[pts.length - 1]!.asOf).getTime()
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return 0
+  return Math.max(0, Math.round((last - first) / (24 * 60 * 60 * 1000)))
+}
+
+function windowHasEnoughHistory(
+  days: number | null,
+  spanDays: number,
+): boolean {
+  if (days == null) return true
+  // Allow a little slack for week boundaries / live point.
+  return spanDays + 7 >= days
+}
+
+function pickDefaultWindow(spanDays: number): RacePredictionTrendWindow {
+  const withDays = [...RACE_PRED_TREND_WINDOWS]
+    .filter((w) => w.days != null)
+    .reverse()
+  for (const w of withDays) {
+    if (windowHasEnoughHistory(w.days, spanDays)) return w.id
+  }
+  return 'all'
+}
+
 export function RacePredictionTrends({
   trends,
 }: {
   trends: RacePredictionTrendSeriesVm[]
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const spanDays = useMemo(() => historySpanDays(trends), [trends])
+  const [windowId, setWindowId] = useState<RacePredictionTrendWindow>(() =>
+    pickDefaultWindow(spanDays),
+  )
+
+  const enabledWindows = useMemo(() => {
+    const set = new Set<RacePredictionTrendWindow>()
+    for (const w of RACE_PRED_TREND_WINDOWS) {
+      if (windowHasEnoughHistory(w.days, spanDays)) set.add(w.id)
+    }
+    return set
+  }, [spanDays])
+
+  // If history grows/shrinks and current pick is no longer valid, fall back.
+  const effectiveWindowId = enabledWindows.has(windowId)
+    ? windowId
+    : pickDefaultWindow(spanDays)
+
+  const windowDef =
+    RACE_PRED_TREND_WINDOWS.find((w) => w.id === effectiveWindowId) ??
+    RACE_PRED_TREND_WINDOWS[RACE_PRED_TREND_WINDOWS.length - 1]!
+
+  const visibleTrends = useMemo(
+    () => sliceAllTrendSeriesByDays(trends, windowDef.days),
+    [trends, windowDef.days],
+  )
+
   const period = useMemo(() => {
-    const primary = trends[0]
+    const primary = visibleTrends[0]
     return primary ? describePeriod(primary.points) : null
-  }, [trends])
+  }, [visibleTrends])
+
   const expanded =
     expandedId != null
-      ? (trends.find((t) => t.id === expandedId) ?? null)
+      ? (visibleTrends.find((t) => t.id === expandedId) ?? null)
+      : null
+
+  const historyHint =
+    spanDays > 0
+      ? spanDays >= 7
+        ? `About ${Math.max(1, Math.round(spanDays / 7))} weeks of history so far`
+        : 'Less than a week of history so far'
       : null
 
   if (trends.length === 0) {
@@ -402,7 +470,7 @@ export function RacePredictionTrends({
 
   return (
     <div className="rounded-[var(--radius-2xl)] border border-[var(--tt-line)] bg-white p-4 sm:p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--tt-ink-soft)]">
             Trends over time
@@ -414,27 +482,65 @@ export function RacePredictionTrends({
           </p>
           <p className="mt-1 text-[11px] text-[var(--tt-ink-soft)]">
             Higher on the chart = faster finish. Green deltas mean you got
-            quicker. Expand for a closer look.
+            quicker.
           </p>
+          {historyHint ? (
+            <p className="mt-1 text-[11px] text-[var(--tt-ink-faint)]">
+              {historyHint}. Longer ranges unlock as more weeks are saved.
+            </p>
+          ) : null}
         </div>
-        {period ? (
-          <p className="text-[11px] text-[var(--tt-ink-faint)]">
-            {period.durationLabel}
-          </p>
-        ) : null}
+        <div className="flex flex-wrap gap-1">
+          {RACE_PRED_TREND_WINDOWS.map((w) => {
+            const active = w.id === effectiveWindowId
+            const enabled = enabledWindows.has(w.id)
+            return (
+              <button
+                key={w.id}
+                type="button"
+                disabled={!enabled}
+                title={
+                  enabled
+                    ? w.label
+                    : `Not enough history yet for ${w.label.toLowerCase()}`
+                }
+                onClick={() => {
+                  if (!enabled) return
+                  setWindowId(w.id)
+                  setExpandedId(null)
+                }}
+                className={cn(
+                  'rounded-[6px] px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                  active
+                    ? 'bg-[var(--tt-ink)] text-white'
+                    : enabled
+                      ? 'bg-[var(--tt-wash)] text-[var(--tt-ink-soft)] hover:text-[var(--tt-ink)]'
+                      : 'cursor-not-allowed bg-[var(--tt-wash)]/60 text-[var(--tt-ink-faint)] opacity-50',
+                )}
+              >
+                {w.label}
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       <div className="mt-[var(--tt-space-stack)]">
-        {expanded ? (
+        {visibleTrends.length === 0 ? (
+          <p className="rounded-[var(--radius-xl)] border border-dashed border-[var(--tt-line)] bg-[var(--tt-wash)]/40 px-4 py-6 text-center text-[13px] text-[var(--tt-ink-soft)]">
+            Not enough snapshots in this window yet. Pick another timeframe, or
+            check back after more training weeks are saved.
+          </p>
+        ) : expanded ? (
           <ExpandedTrendView
             series={expanded}
-            trends={trends}
+            trends={visibleTrends}
             onSelect={setExpandedId}
             onCollapse={() => setExpandedId(null)}
           />
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {trends.map((series) => (
+            {visibleTrends.map((series) => (
               <TrendCard
                 key={series.id}
                 series={series}
